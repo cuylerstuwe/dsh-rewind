@@ -39,8 +39,8 @@
   subjects (`feat`/`fix`/`docs`/`test`/`chore`/...).
 - One logical change per commit: finish it, run `npm run check`, then commit and
   push before starting the next change.
-- DSH compatibility is iteration-driven: `main` adapts only to the latest DSH
-  line; cross-version compatibility is not kept (see `docs/release/release.md`).
+- Preserve the supported DSH release range and the separately tested exact alpha
+  version documented in `docs/compat/audit.md`.
 
 ## Further reading
 - Design boundaries: `docs/boundaries.md`

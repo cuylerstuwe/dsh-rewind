@@ -153,24 +153,12 @@ describe('package layout', () => {
     }
   })
 
-  it('declares the adapted DSH range on the peer tuple', () => {
-    // release.md: since DSH 0.2.1-alpha.4 `engines.dsh` is the sole admission
-    // criterion, so it declares the whole range — the floor on the peer tuple
-    // plus that tuple's next caret line as an exclusive bound. Both sides are
-    // read from the manifest, so the assertion survives a DSH line change
-    // without an edit here.
-    const tuples = Object.entries(pkg.peerDependencies ?? {})
-      .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
-      .map(([, peerRange]) => /\d+\.\d+\.\d+/.exec(peerRange)?.[0])
-    expect(new Set(tuples).size, 'every dsh peer must name one tuple').toBe(1)
-    const tuple = tuples[0]
-    const [major, minor] = (tuple ?? '').split('.')
-    const ceiling = major === '0' ? `0.${Number(minor) + 1}.0-0` : `${Number(major) + 1}.0.0-0`
-    const declared = pkg.engines?.dsh
-    const parsed = /^>=(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)? <(\d+\.\d+\.\d+-0)$/.exec(declared ?? '')
-    expect(parsed, `engines.dsh must bound the peer tuple, found ${String(declared)}`).not.toBeNull()
-    expect(parsed?.[1]).toBe(tuple)
-    expect(parsed?.[2]).toBe(ceiling)
+  it('admits the tested alpha host alongside the supported release range', () => {
+    const range = '>=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3'
+    expect(pkg.engines?.dsh).toBe(range)
+    const peers = Object.entries(pkg.peerDependencies ?? {}).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
+    expect(peers.length).toBeGreaterThan(0)
+    for (const [name, peer] of peers) expect(peer, name).toBe(range)
   })
 
   it('keeps the verified cordis family on the peer line and above its floor', () => {
@@ -180,8 +168,12 @@ describe('package layout', () => {
     // the line and the floor, not semver inclusion.
     const numeric = (version: string): number[] =>
       version.replace(/^\^/u, '').split('-')[0]!.split('.').map(Number)
-    for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery']) {
-      const peer = pkg.peerDependencies?.[name]
+    for (const [name, alphaHostPeer] of [
+      ['@deepseek-ai/cordis', '4.0.6-alpha.2'],
+      ['@deepseek-ai/schemastery', '3.18.6-alpha.2'],
+    ] as const) {
+      const [peer, ...exactPeers] = (pkg.peerDependencies?.[name] ?? '').split(' || ')
+      expect(exactPeers).toEqual([alphaHostPeer])
       const dev = pkg.devDependencies?.[name]
       expect(peer, `${name} must declare a peer range`).toMatch(/^\^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u)
       expect(dev, `${name} must pin one version`).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u)

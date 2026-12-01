@@ -186,7 +186,7 @@ only after a non-null result, and unregister your own commands before `dispose`.
 Build and pack this fork first. A plugin that embeds it can depend on the reviewed tarball using a local file spec, for example
 
 ```json
-{ "dependencies": { "dsh-rewind-plugin": "file:./vendor/dsh-rewind-plugin-0.25.1.tgz" } }
+{ "dependencies": { "dsh-rewind-plugin": "file:./vendor/dsh-rewind-plugin-0.25.2-fork.1.tgz" } }
 ```
 
 Then insert its loader row in your bundle patch:

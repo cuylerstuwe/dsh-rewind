@@ -1,7 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.25.2-fork.1] - 2026-11-30
 
+- Add support for DSH `0.2.2-alpha.3` alongside the existing release range.
+- Add an updater that builds and checks the fork before installing it in the selected profile.
 - The fork ships English only and builds from a local checkout.
 - New file snapshots require explicit opt-in. Same-origin rewind requests reject redirects and bypass caches.
 

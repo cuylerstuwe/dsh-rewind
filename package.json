@@ -1,7 +1,7 @@
 {
   "name": "dsh-rewind-plugin",
   "private": true,
-  "version": "0.25.1",
+  "version": "0.25.2-fork.1",
   "description": "In-window conversation rewind with workspace file restore",
   "icon": "./assets/icon.svg",
   "keywords": [
@@ -23,7 +23,7 @@
   },
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3"
   },
   "type": "module",
   "main": "lib/index.js",
@@ -69,24 +69,25 @@
     "test": "vitest run",
     "verify:host": "node scripts/verify-host.mjs",
     "verify:previews": "node scripts/verify-preview-assets.mjs",
-    "check": "npm run typecheck && npm run build && npm test && npm run verify:host && npm run verify:previews && npm pack --dry-run --ignore-scripts"
+    "check": "npm run typecheck && npm run build && npm test && npm run verify:host && npm run verify:previews && npm pack --dry-run --ignore-scripts",
+    "install:profile": "node scripts/install-profile.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-client-connection": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-commands": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-plugin-manager": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-fs": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-settings": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/schemastery": "^3.19.0"
+    "@deepseek-ai/cordis": "^4.1.0 || 4.0.6-alpha.2",
+    "@deepseek-ai/dsh-client-connection": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-ui-commands": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-fs": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-settings": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1 <0.3.0-0 || 0.2.2-alpha.3",
+    "@deepseek-ai/schemastery": "^3.19.0 || 3.18.6-alpha.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

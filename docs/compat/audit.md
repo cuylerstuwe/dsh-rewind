@@ -15,13 +15,16 @@
 > compatibility findings against it.
 >
 > Targeted version: npm `@deepseek-ai/*@0.2.3-alpha.3` (the last verified release).
+> The fork also supports the exact DSH release `0.2.2-alpha.3`, with its Cordis
+> `4.0.6-alpha.2`, Schemastery `3.18.6-alpha.2` and React 18.3.1. The host integration
+> checks, client and host type checks, and rewind tests passed with those host packages.
+> A running alpha web profile served the v1 health route and mounted the packed client in Edge.
 > Source reference: the upstream [github.com/deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness).
 > Version alignment: see `docs/release/release.md`.
 
 ## Seams at the targeted version
 
-The plugin targets one channel and reads the targeted version's shape only (no
-`Session.events` / `<textarea>` / legacy face branch).
+Both supported hosts implement the same interfaces used by the plugin.
 
 | Seam | Implementation |
 | --- | --- |

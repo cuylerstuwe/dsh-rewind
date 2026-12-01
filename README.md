@@ -42,10 +42,18 @@ npm pack --ignore-scripts
 Give DSH the absolute path to the resulting local tarball. Replace the profile name and path with yours.
 
 ```sh
-dsh plugin --profile <name> add "/absolute/path/to/dsh-rewind-plugin-0.25.1.tgz"
+dsh plugin --profile <name> add "/absolute/path/to/dsh-rewind-plugin-0.25.2-fork.1.tgz"
 ```
 
 The Plugins page also accepts the absolute path of the built directory. This fork keeps the upstream package ID for DSH compatibility. A bare package name selects the upstream registry build. If that build is already installed, remove it from the profile before adding this fork.
+
+A permanent checkout can build, test and install updates in one command. Run this from the fork's checkout for the profile you use.
+
+```sh
+npm run install:profile -- --profile web --update
+```
+
+The updater fast-forwards `main` from this fork, runs the full checks, and installs a local tarball with install scripts disabled. It keeps each tarball in a directory named for its SHA-256 digest under the local application data directory (`%LOCALAPPDATA%\dsh-rewind\packages` on Windows). DSH keeps using that file until the next update.
 
 ## Usage
 
@@ -134,7 +142,7 @@ This plugin deliberately stays lightweight and focused on one thing — "convers
 
 ## Compatibility
 
-- Supported DSH versions are declared by `package.json` `engines.dsh`.
+- The fork supports DSH `0.2.2-alpha.3` and the release range `>=0.2.2-rc.1 <0.3.0-0`.
 - Compatibility definition, verification method, and version alignment: see [docs/compat/audit.md](docs/compat/audit.md).
 
 > [!WARNING]
