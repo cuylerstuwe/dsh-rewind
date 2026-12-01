@@ -3,6 +3,7 @@
  * the live policy, the Config schema and the sweep. Cleanup runs
  * against a real snapshot tree under a temporary directory.
  */
+import { checkpointFileName } from '../src/snapshot-format.ts'
 import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,13 +37,16 @@ describe('runAutoCleanupCheck', () => {
   })
   const enabled = (): { ok: true; config: CleanupConfig } => ({ ok: true, config: { enabled: true, maxAgeDays: 30 } })
 
-  /** One idle session directory: a legacy anchor whose members are 40 days old. */
+  /** One idle session directory: a current-format store whose members are 40 days old. */
   async function seedStale(sessionId: string): Promise<void> {
-    const anchor = join(snapRoot(), sessionId, '1')
+    const anchor = join(snapRoot(), sessionId, 'checkpoints')
     await mkdir(anchor, { recursive: true })
-    const file = join(anchor, 'x.json')
+    const file = join(anchor, checkpointFileName('m1'))
     await writeFile(file, '{}', 'utf8')
     const t = new Date(Date.now() - 40 * day)
+    const meta = join(snapRoot(), sessionId, 'meta.json')
+    await writeFile(meta, JSON.stringify({ store: 3, sessionFormat: 4 }))
+    await utimes(meta, t, t)
     await utimes(file, t, t)
     await utimes(anchor, t, t)
     await utimes(join(snapRoot(), sessionId), t, t)
@@ -55,6 +59,29 @@ describe('runAutoCleanupCheck', () => {
     await seedStale('old')
     await runAutoCleanupCheck(deps(enabled()), 'active')
     await expect(staleExists('old')).resolves.toBe(false)
+  })
+
+  it('preserves old directories with missing, newer or mixed snapshot metadata', async () => {
+    const old = new Date(Date.now() - 40 * day)
+    for (const name of ['unmarked', 'newer', 'mixed', 'unrelated-checkpoint']) {
+      await seedStale(name)
+      const dir = join(snapRoot(), name)
+      const meta = join(dir, 'meta.json')
+      if (name === 'unmarked') await rm(meta)
+      if (name === 'newer') {
+        await writeFile(meta, JSON.stringify({ store: 4, sessionFormat: 4 }))
+        await utimes(meta, old, old)
+      }
+      if (name === 'mixed' || name === 'unrelated-checkpoint') {
+        const unrelated = name === 'mixed' ? join(dir, 'notes.txt') : join(dir, 'checkpoints', 'notes.txt')
+        await writeFile(unrelated, 'keep')
+        await utimes(unrelated, old, old)
+        await utimes(join(dir, 'checkpoints'), old, old)
+      }
+      await utimes(dir, old, old)
+    }
+    await runAutoCleanupCheck(deps(enabled()), 'active')
+    for (const name of ['unmarked', 'newer', 'mixed', 'unrelated-checkpoint']) expect(await staleExists(name)).toBe(true)
   })
 
   it('never sweeps when disabled', async () => {
@@ -132,10 +159,10 @@ describe('Config schema', () => {
     expect(DEFAULT_MAX_AGE_DAYS).toBe(DEFAULT_CLEANUP_CONFIG.maxAgeDays)
   })
 
-  it('the Config schema declares the file-checkpointing switch live and on by default', () => {
+  it('the Config schema declares the file-checkpointing switch live and off by default', () => {
     const resolved = Config({} as never) as { fileCheckpointingEnabled: { get(): unknown } }
     expect(resolved.fileCheckpointingEnabled.get()).toBe(DEFAULT_FILE_CHECKPOINTING_ENABLED)
-    expect(DEFAULT_FILE_CHECKPOINTING_ENABLED).toBe(true)
+    expect(DEFAULT_FILE_CHECKPOINTING_ENABLED).toBe(false)
     expect(() => Config({ fileCheckpointingEnabled: 'yes' } as never)).toThrow()
   })
 

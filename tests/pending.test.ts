@@ -63,14 +63,14 @@ describe('matchPendingRows', () => {
   it('skips only the mismatching row, keeping the others', () => {
     // Row 1 polluted by hover-mounted tooltip text (Copy/Copied) — row 0 must
     // keep its button.
-    const rows = [row('甲'), row('乙Copy')]
-    const steering = [item('a', '甲'), item('b', '乙')]
+    const rows = [row('First'), row('SecondCopy')]
+    const steering = [item('a', 'First'), item('b', 'Second')]
     expect(matchPendingRows(rows, steering)).toEqual(['a', null])
   })
 
   it('keeps other rows when the polluted row is first', () => {
-    const rows = [row('甲复制'), row('乙')]
-    const steering = [item('a', '甲'), item('b', '乙')]
+    const rows = [row('FirstCopy'), row('Second')]
+    const steering = [item('a', 'First'), item('b', 'Second')]
     expect(matchPendingRows(rows, steering)).toEqual([null, 'b'])
   })
 

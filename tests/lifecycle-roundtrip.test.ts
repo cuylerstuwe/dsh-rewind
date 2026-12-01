@@ -9,6 +9,7 @@
  *
  * @module tests/lifecycle-roundtrip
  */
+import { checkpointFileName } from '../src/snapshot-format.ts'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -157,6 +158,18 @@ describe('host mount lifecycle', () => {
     expect(typeof mounted.toolHandlers.get('tools/execute')).toBe('function')
     expect(mounted.toolHandlers.get('tools/post-execute')).toBeUndefined()
     expect(mounted.toolHandlers.get('tools/result')).toBeUndefined()
+    await mounted.dispose()
+  })
+
+  it('processes edits without creating backups until snapshot recording is enabled', async () => {
+    const mounted = mount({ fs: true })
+    apply(mounted.ctx, Config({ snapshotDir: snapRoot }))
+    const session = Session.create(SessionId('recording-default'))
+    const message = textMessage('first')
+    expect(await preStep(mounted, session, [message])).toMatchObject({ kind: 'enter' })
+    session.append('user/message', message, { surfaceOp: 'append' })
+    await dispatchWrite(mounted, session, join(root, 'work.txt'), 'updated')
+    expect(existsSync(join(snapRoot, session.id))).toBe(false)
     await mounted.dispose()
   })
 
@@ -342,9 +355,12 @@ describe('live disable → enable round trip', () => {
       const dir = join(snapRoot, sessionId)
       const checkpoints = join(dir, 'checkpoints')
       await mkdir(checkpoints, { recursive: true })
-      const file = join(checkpoints, 'm1.json')
+      const file = join(checkpoints, checkpointFileName('m1'))
       await writeFile(file, '{}', 'utf8')
       const t = new Date(Date.now() - 40 * 86_400_000)
+      const meta = join(dir, 'meta.json')
+      await writeFile(meta, JSON.stringify({ store: 3, sessionFormat: 4 }))
+      await utimes(meta, t, t)
       await utimes(file, t, t)
       await utimes(checkpoints, t, t)
       await utimes(dir, t, t)

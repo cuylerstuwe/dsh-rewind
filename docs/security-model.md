@@ -29,7 +29,7 @@ the host's own authority boundaries.
 
 ## Mutation gates
 
-When checkpointing is on, the plugin **automatically captures** checkpoint
+File checkpointing is off by default. When it is on, the plugin **automatically captures** checkpoint
 state of tracked mutations, but **never automatically applies** one.
 A workspace restore happens only through an explicit user action (the
 per-message ↶ button or `/rewind`), and only when all of the following hold:
@@ -59,9 +59,7 @@ is replaced by that state. Per-file failures are reported individually.
 A failed gate fails closed: an invalid target, a missing store, a missing
 checkpoint, or a cancelled invocation aborts the rewind with an error. A store
 written by a **newer** build is refused as a whole — no checkpoint or version is
-read, written or restored — while the conversation rewind still works. The
-age-based sweep is a whole-directory operation, so it does not consult the store
-version.
+read, written or restored — while the conversation rewind still works. The age-based sweep requires current-format metadata and a recognized session layout.
 
 **Automatic store deletion.** Two things delete session checkpoint directories:
 the opt-in automatic snapshot cleanup (off by default) removes whole directories
@@ -90,15 +88,10 @@ rendered transcript. The marker shape is specified in
 
 - **Store root**: `<dsh home>/rewind-snapshots/` by default (`$DSH_HOME` feeds
   the base, `~/.dsh` is the fallback); the `snapshotDir` config overrides the
-  whole path. The plugin reads no environment variable of its own. Deleting the
+  whole path. The only environment setting the plugin reads is `DSH_HOME`. Deleting the
   root only removes checkpoints and their versions; the store rebuilds.
-- **Path sanitization**: session and message ids are scrubbed to a safe character
-  set before joining the store root; bare `.` and `..` are replaced — hostile
-  ids cannot traverse out of the root.
-- **Unsafe targets are refused**: planning and the apply pass skip a path
-  whose last component is not one regular file (a symlink, hard link,
-  directory, FIFO or device) and report it. A link swapped in after the check
-  is not re-checked.
+- **Store containment.** Canonical session IDs have their own directories, and other IDs use distinct hashed names. The store rejects linked directory components below the configured parent and checks that each version name matches its manifest path and version. File reads require a single regular file. The configured parent directory and the host account are trusted.
+- **Restore targets.** The store skips links, multiply linked files, devices and other special files. A content restore writes a fresh, exclusively created sibling and atomically renames it into the recorded directory after checking the target again.
 - **Recorded locations are re-checked**: each record this build writes pins
   where its directory resolved when the file was captured — or where a missing
   directory would resolve — and a restore refuses the path when it no longer
@@ -147,17 +140,13 @@ The plugin does not take on these responsibilities. The boundary contract is in
 
 - It does **not** sandbox other processes or stop them from changing files
   concurrently.
-- It does **not** provide confidentiality or tamper resistance against the same
-  OS user: **store** files use the process default permissions under the
-  process umask, and the host user remains trusted. Restored **workspace** files
-  carry their recorded permission bits (a content restore reapplies them,
-  best-effort), while a mode difference alone never triggers a restore.
+- Snapshot contents are plaintext. New store directories request mode `0700`, and new manifests, versions and temporary files request `0600` on POSIX. On Windows, access follows the directory ACL. Existing backups can retain permissions from previous versions. Restores apply ordinary permission bits and discard special mode bits. Processes running as the host user can still read or alter the store.
 - It does **not** exclude paths from the store, and it introduces no authority of
   its own: sensitive files (e.g. a `.env` the model may edit) and files outside
   the workspace the model may touch are recorded and restorable, unless over the
   size cap. Keeping a path out is a **DSH model-permission** concern, not a
   rewind feature.
-- It does **not** touch git, make network requests, or access credentials.
+- The browser calls the current DSH origin for rewind operations. Requests reject redirects, omit referrers and bypass caches. The host marks responses `Cache-Control: no-store`. DSH supplies authentication and controls any telemetry, model calls or attachment storage of its own.
 - It does **not** roll back whole-log state: search, telemetry and `/export`
   still see withdrawn messages (by design; see [boundaries](boundaries.md)).
 - It does **not** restore files that never entered tracking.

@@ -84,13 +84,13 @@ export async function runAutoCleanupCheck(
   try {
     const loaded = await deps.readConfig()
     if (!loaded.ok) {
-      deps.log(`[dsh-rewind] snapshot cleanup config invalid; auto-cleanup skipped: ${loaded.error}`)
+      deps.log('[dsh-rewind] invalid snapshot cleanup configuration')
       return
     }
     if (!loaded.config.enabled) return
     if (isAborted(deps.signal)) return
     await deps.pruner.pruneStale({ keepActiveId: sessionId, maxAgeDays: loaded.config.maxAgeDays })
-  } catch (error) {
-    deps.log(`[dsh-rewind] snapshot auto-cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+  } catch {
+    deps.log('[dsh-rewind] snapshot auto-cleanup failed')
   }
 }

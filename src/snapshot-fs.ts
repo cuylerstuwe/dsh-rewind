@@ -1,66 +1,176 @@
 /**
  * Filesystem primitives for the checkpoint store.
  *
- * Every operation that can touch the real filesystem lives here: atomic JSON
- * writes (temp + rename), streaming byte comparisons (never a whole file in
- * memory), the location pin that keeps a restore inside the directory it
- * recorded, and the rejection of links and non-regular targets. Nothing here
- * holds state; the store passes in what it needs.
+ * Atomic file writes, streaming comparisons, location pins and file type checks
+ * used by the checkpoint store.
  *
  * @module dsh-rewind/snapshot-fs
  */
 
-import type { Stats } from 'node:fs'
-import { lstat, open, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { constants, type Stats } from 'node:fs'
+import { lstat, open, readdir, realpath, rename, rm, type FileHandle } from 'node:fs/promises'
+import { dirname, join, relative } from 'node:path'
 
-/** Chunk size of the streaming byte comparisons (never load a whole file). */
-const COMPARE_CHUNK_BYTES = 64 * 1024
+const CHUNK_BYTES = 64 * 1024
 
-/** Streaming byte equality of two files (never loads either one whole). */
-export async function sameFileBytes(aPath: string, bPath: string): Promise<boolean> {
-  const sizes = await Promise.all([stat(aPath), stat(bPath)])
-  if (sizes[0].size !== sizes[1].size) return false
-  const [a, b] = await Promise.all([open(aPath, 'r'), open(bPath, 'r')])
-  try {
-    const aChunk = Buffer.allocUnsafe(COMPARE_CHUNK_BYTES)
-    const bChunk = Buffer.allocUnsafe(COMPARE_CHUNK_BYTES)
-    for (;;) {
-      const [ra, rb] = await Promise.all([
-        a.read(aChunk, 0, COMPARE_CHUNK_BYTES, null),
-        b.read(bChunk, 0, COMPARE_CHUNK_BYTES, null),
-      ])
-      if (ra.bytesRead !== rb.bytesRead) return false
-      if (ra.bytesRead === 0) return true
-      if (!aChunk.subarray(0, ra.bytesRead).equals(bChunk.subarray(0, rb.bytesRead))) return false
-    }
-  } finally {
-    await Promise.all([a.close(), b.close()])
-  }
-}
-
-/** True when the error means "the path does not exist". */
+/** True for a missing filesystem entry. */
 export function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
 }
 
-/**
- * Atomic JSON write: serialize to a sibling temp file, then rename over the
- * target. A crash between the two steps leaves only an inert temp — never a
- * readable half-written target — and rename is atomic, so readers always see
- * the old file or the complete new one. The temp name is deterministic
- * (`<target>.tmp`): a crash leftover is overwritten by the next write and is
- * never picked up by readers. `afterTempWrite` is a test-only seam between the
- * steps.
- */
-export async function writeJsonAtomic(file: string, data: unknown, afterTempWrite?: () => void): Promise<void> {
-  const tmp = `${file}.tmp`
-  // A crash leftover is inert; EXCL also refuses a symlink planted at the temp
-  // name instead of following it.
-  await rm(tmp, { force: true }).catch(() => undefined)
-  await writeFile(tmp, JSON.stringify(data), { encoding: 'utf8', flag: 'wx' })
-  afterTempWrite?.()
-  await rename(tmp, file)
+/** Reject redirected store members, including Windows directory junctions. */
+export async function checkStoreDirectory(path: string): Promise<void> {
+  const info = await lstat(path).catch(error => {
+    if (!isEnoent(error)) throw error
+  })
+  if (info && !info.isDirectory()) throw new Error('snapshot store requires a real directory')
+}
+
+/** Validate the opened object as well as the name. Never open a known special file. */
+async function openRegular(path: string): Promise<FileHandle> {
+  const named = await lstat(path)
+  if (!named.isFile() || named.nlink !== 1) throw new Error('expected a single regular file')
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const handle = await open(path, flags)
+  try {
+    const actual = await handle.stat()
+    if (!actual.isFile() || actual.nlink !== 1 || actual.dev !== named.dev || actual.ino !== named.ino) {
+      throw new Error('file changed while opening')
+    }
+    return handle
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
+}
+
+export async function readStoreText(path: string, maxBytes?: number): Promise<string> {
+  const handle = await openRegular(path)
+  try {
+    if (maxBytes === undefined) return await handle.readFile('utf8')
+    const buffer = Buffer.alloc(maxBytes + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length)
+      if (bytesRead === 0) return buffer.toString('utf8', 0, length)
+      length += bytesRead
+    }
+    throw new Error('snapshot metadata is too large')
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Streaming byte equality of two regular files. */
+export async function sameFileBytes(aPath: string, bPath: string): Promise<boolean> {
+  const a = await openRegular(aPath)
+  try {
+    const b = await openRegular(bPath)
+    try {
+      const [sa, sb] = await Promise.all([a.stat(), b.stat()])
+      if (sa.size !== sb.size) return false
+      const left = Buffer.allocUnsafe(CHUNK_BYTES)
+      const right = Buffer.allocUnsafe(CHUNK_BYTES)
+      for (let offset = 0; offset < sa.size;) {
+        const length = Math.min(CHUNK_BYTES, sa.size - offset)
+        const [ra, rb] = await Promise.all([a.read(left, 0, length, offset), b.read(right, 0, length, offset)])
+        if (!ra.bytesRead || ra.bytesRead !== rb.bytesRead) return false
+        if (!left.subarray(0, ra.bytesRead).equals(right.subarray(0, rb.bytesRead))) return false
+        offset += ra.bytesRead
+      }
+      return (await a.stat()).size === sa.size && (await b.stat()).size === sb.size
+    } finally {
+      await b.close()
+    }
+  } finally {
+    await a.close()
+  }
+}
+
+// Windows may require its read-only attribute to be cleared before replacement.
+// Change that attribute through a verified handle and roll it back if the rename fails.
+async function replaceFile(temp: string, target: string): Promise<void> {
+  try {
+    await rename(temp, target)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw error
+    const previous = await openRegular(target)
+    let original: Stats
+    try {
+      original = await previous.stat()
+      if (original.mode & 0o200) throw error
+      await previous.chmod(original.mode | 0o200)
+    } finally {
+      // On Windows even this read handle can prevent the destination rename.
+      await previous.close()
+    }
+    try {
+      await rename(temp, target)
+    } catch (retryError) {
+      const current = await openRegular(target)
+      try {
+        const info = await current.stat()
+        if (info.dev === original.dev && info.ino === original.ino) await current.chmod(original.mode)
+      } finally {
+        await current.close()
+      }
+      throw retryError
+    }
+  }
+}
+
+/** Write through a fresh owner-only sibling and remove only the file we created. */
+async function writeAtomic<T>(path: string, populate: (file: FileHandle) => Promise<T>): Promise<T> {
+  const temp = join(dirname(path), `.dsh-rewind-${randomUUID()}.tmp`)
+  const file = await open(temp, 'wx', 0o600)
+  try {
+    let result: T
+    try {
+      result = await populate(file)
+    } finally {
+      await file.close()
+    }
+    await replaceFile(temp, path)
+    return result
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+}
+
+export async function writeJsonAtomic(path: string, data: unknown): Promise<void> {
+  await writeAtomic(path, file => file.writeFile(JSON.stringify(data), 'utf8'))
+}
+
+/** Copy from a pinned descriptor, enforcing the size bound throughout the copy. */
+export async function copyRegularAtomic(
+  source: string, dest: string,
+  options: { maxBytes?: number; expectedSize?: number; mode?: number; beforeRename?: () => Promise<void> },
+): Promise<number> {
+  const input = await openRegular(source)
+  try {
+    const { size } = await input.stat()
+    if ((options.maxBytes !== undefined && options.maxBytes > 0 && size > options.maxBytes)
+      || (options.expectedSize !== undefined && size !== options.expectedSize)) throw new Error('unexpected file size')
+    return await writeAtomic(dest, async output => {
+      const buffer = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size))
+      let copied = 0
+      while (copied < size) {
+        const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, size - copied), null)
+        if (!bytesRead) throw new Error('file was truncated during copy')
+        await output.writeFile(buffer.subarray(0, bytesRead))
+        copied += bytesRead
+      }
+      if ((await input.stat()).size !== size) throw new Error('file changed size during copy')
+      await options.beforeRename?.()
+      if (options.mode !== undefined) await output.chmod(options.mode & 0o777)
+      return copied
+    })
+  } finally {
+    await input.close()
+  }
 }
 
 /**
@@ -120,46 +230,8 @@ export async function locationPin(path: string): Promise<string | undefined> {
   }
 }
 
-/**
- * True when `path`'s parent directory still resolves where it did at capture
- * time (`recorded`, the location pin). Only the path's FINAL component is
- * checked for links and non-regular files (see {@link isUnsafeTarget});
- * without this a repointed ancestor directory would redirect a restore — or,
- * worse, an unlink — outside the recorded location.
- *
- * `undefined` means "no pin": this build never writes such a row, so the
- * caller must treat it as untrusted and skip the path.
- *
- * - the parent resolves to the pinned location → true. A STABLE symlinked
- *   ancestor resolves identically on both sides (the pin is a `realpath`), so
- *   a symlinked workspace root is never a false skip;
- * - the parent resolves elsewhere → false;
- * - the parent chain is gone → true only while the nearest surviving ancestor
- *   still resolves INSIDE the pinned location, which keeps "recreate a deleted
- *   parent directory" working without following a repointed ancestor;
- * - anything undecidable (a link loop, an unreadable component) → false:
- *   refuse rather than write into a location that cannot be verified.
- */
 export async function parentStillMatches(path: string, recorded: string | undefined): Promise<boolean> {
-  if (recorded === undefined) return false
-  const dir = dirname(path)
-  try {
-    return await realpath(dir) === recorded
-  } catch (error) {
-    if (!isEnoent(error)) return false
-  }
-  const ancestor = await nearestExistingAncestor(dir)
-  if (ancestor === undefined) return false
-  try {
-    const real = await realpath(ancestor)
-    // Only a real `..` SEGMENT escapes: a directory merely NAMED `..foo` is a
-    // legitimate location inside the surviving ancestor.
-    const inside = relative(real, recorded)
-    const escapes = inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)
-    return inside !== '' && !escapes
-  } catch {
-    return false
-  }
+  return recorded !== undefined && await locationPin(path) === recorded
 }
 
 /**

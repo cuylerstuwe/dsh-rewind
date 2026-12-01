@@ -8,6 +8,7 @@
  * The session face is a hand fake; `session.cancel` is asserted to stay
  * untouched.
  */
+import { rewindLog } from '../src/client/log.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import { retractPending } from '../src/client/retract.ts'
@@ -117,7 +118,7 @@ describe('retractPending (unread steering withdraw)', () => {
     // Carrier failures resolve as `{ok:false}`; only a call on an unmounted
     // scope rejects, and it must not escape the `void retractPending(...)` site.
     updateQueue.mockRejectedValueOnce(new Error('scope unmounted'))
-    const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined)
+    const warn = vi.spyOn(rewindLog, 'warn').mockReturnValue(undefined)
     const setComposerText = vi.fn(() => true)
     await expect(retractPending(session, 'a', 'text a', setComposerText)).resolves.toBeUndefined()
     expect(warn).toHaveBeenCalledTimes(1)
@@ -152,7 +153,7 @@ describe('retractPending (unread steering withdraw)', () => {
   it('keeps the text refill when the image restore fails', async () => {
     const { session } = fakeSession([imageRow('a')])
     const restoreImages = vi.fn(async () => { throw new Error('image store down') })
-    const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined)
+    const warn = vi.spyOn(rewindLog, 'warn').mockReturnValue(undefined)
     const setComposerText = vi.fn(() => true)
     await expect(retractPending(session, 'a', 'text a', setComposerText, restoreImages)).resolves.toBeUndefined()
     expect(setComposerText).toHaveBeenCalledWith('s1', 'text a')

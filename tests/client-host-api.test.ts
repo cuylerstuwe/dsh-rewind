@@ -53,6 +53,11 @@ describe('previewOverApi', () => {
     expect(url).toBe('./api/dsh-rewind/v1/preview')
     expect(init).toMatchObject({
       method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 's1', seq: 7 }),
     })
@@ -108,6 +113,11 @@ describe('candidatesOverApi (internal picker read)', () => {
     expect(url).toBe('./api/dsh-rewind/candidates')
     expect(init).toMatchObject({
       method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId: 's1' }),
     })
@@ -131,6 +141,11 @@ describe('commitOverApi', () => {
     expect(url).toBe('./api/dsh-rewind/v1/commit')
     expect(init).toMatchObject({
       method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify({ sessionId: 's1', seq: 7, headSeq: 12, mode: 'both' }),
     })
   })

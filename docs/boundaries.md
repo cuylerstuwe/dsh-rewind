@@ -1,7 +1,5 @@
 # Design boundaries
 
-[简体中文](boundaries.zh.md)
-
 > dsh-rewind rewinds a conversation in place to an earlier user message, and
 > optionally restores the files that turn changed. This page is the contract for
 > what that job owns: each boundary states the decision, why it sits there, and

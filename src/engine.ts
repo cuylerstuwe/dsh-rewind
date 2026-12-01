@@ -13,7 +13,7 @@
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { randomUUID } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 import { REWIND_MARKER_CONTENT, REWIND_MARKER_SOURCE } from './marker.ts'
@@ -143,7 +143,7 @@ export async function ensureStoreSession(
 ): Promise<void> {
   if (store.isLoaded(session.id)) return
   const { warnings } = await store.loadSession(storeSessionOf(session))
-  for (const warning of warnings) log(`[dsh-rewind] ${warning}`)
+  if (warnings.length) log('[dsh-rewind] checkpoint store load reported warnings')
 }
 
 /**
@@ -194,7 +194,12 @@ function dropPendingSteering(agent: Agent): void {
  * appended while idle, outside any turn (see `docs/architecture.md`).
  */
 function buildMarker(): UserMessage {
-  return createUserMessage({ content: REWIND_MARKER_CONTENT, source: REWIND_MARKER_SOURCE })
+  return Object.freeze({
+    id: randomUUID() as UserMessage['id'],
+    role: 'user',
+    content: REWIND_MARKER_CONTENT,
+    source: REWIND_MARKER_SOURCE,
+  })
 }
 
 /** Map the store's internal skip vocabulary to the contract's. */
@@ -359,11 +364,22 @@ export class RewindEngine {
     }
   }
 
+  /** A missing filesystem permission or unrecognized store affects only file rewind. */
+  private async loadFileStore(session: Session): Promise<boolean> {
+    try {
+      await ensureStoreSession(this.deps.store, session, this.log)
+      return true
+    } catch {
+      this.log('[dsh-rewind] snapshot store could not be opened safely')
+      return false
+    }
+  }
+
   /** Describe the file effect for one target, including why it cannot run. */
   private async previewFiles(session: Session, targetSeq: number): Promise<FilesPreview> {
     const messageId = targetMessageIdOf(session, targetSeq)
     if (messageId === undefined) return { available: false, reason: 'no-checkpoint' }
-    await ensureStoreSession(this.deps.store, session, this.log)
+    if (!await this.loadFileStore(session)) return { available: false, reason: 'store-unsupported' }
     try {
       const preview = await this.deps.store.preview(session.id, messageId)
       if (preview.noCheckpoint) return { available: false, reason: this.noCheckpointReason() }
@@ -372,12 +388,9 @@ export class RewindEngine {
         changes: preview.files,
         skipped: preview.skipped.map(contractSkip),
       }
-    } catch (error) {
-      if (error instanceof UnknownStoreVersionError) {
-        this.log(`[dsh-rewind] checkpoint store v${error.version} is newer than this plugin understands; file preview skipped`)
-        return { available: false, reason: 'store-unsupported' }
-      }
-      throw error
+    } catch {
+      this.log('[dsh-rewind] snapshot store could not be previewed safely')
+      return { available: false, reason: 'store-unsupported' }
     }
   }
 
@@ -385,7 +398,7 @@ export class RewindEngine {
   private async commitFiles(session: Session, targetSeq: number): Promise<FilesCommit> {
     const messageId = targetMessageIdOf(session, targetSeq)
     if (messageId === undefined) return { applied: false, reason: 'no-checkpoint' }
-    await ensureStoreSession(this.deps.store, session, this.log)
+    if (!await this.loadFileStore(session)) return { applied: false, reason: 'store-unsupported' }
     let outcome: RestoreOutcome
     try {
       outcome = await this.deps.store.restoreAfter(session.id, messageId)
@@ -420,6 +433,6 @@ export class RewindEngine {
     if (error instanceof EngineFailureError) {
       return { ok: false, code: error.code, message: error.message }
     }
-    return { ok: false, code: 'internal', message: error instanceof Error ? error.message : String(error) }
+    return { ok: false, code: 'internal', message: 'rewind operation failed' }
   }
 }

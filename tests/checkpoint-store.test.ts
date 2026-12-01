@@ -3,11 +3,12 @@
  * retention window, load/orphan cleanup and the fail-closed metadata rules.
  * Everything runs against real files under a temporary directory.
  */
+import { canCreateFileSymlinks } from './support/fs-links.ts'
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { checkpointFileName, parseCheckpoint, type Checkpoint } from '../src/snapshot-format.ts'
+import { checkpointFileName, parseCheckpoint, safeSessionId, type Checkpoint } from '../src/snapshot-format.ts'
 import { SnapshotStore, UnknownStoreVersionError, type StoreSession } from '../src/snapshot.ts'
 
 let root: string
@@ -15,7 +16,7 @@ let ws: string
 let storeRoot: string
 let store: SnapshotStore
 const sessionId = 'checkpoint-session'
-const posixOnly = process.platform !== 'win32'
+const canLink = await canCreateFileSymlinks()
 
 const view = (messageIds: readonly string[], version = 4): StoreSession => ({
   id: sessionId,
@@ -63,6 +64,35 @@ afterEach(async () => {
 })
 
 describe('checkpoint creation', () => {
+  it('keeps alternate session-id spellings in distinct portable directories', () => {
+    const ids = ['a/b', 'a_b', 'A_B', 'session', '.', '..', 'name.', 'nul.txt']
+    const names = ids.map(safeSessionId)
+    expect(new Set(names.map(name => name.toLowerCase())).size).toBe(ids.length)
+    expect(safeSessionId('a_b')).toBe('a_b')
+    expect(names.every(name => /^[a-z0-9_~-]+$/u.test(name))).toBe(true)
+  })
+
+  it('requires real store directories before reading or writing a checkpoint', async () => {
+    const from = join(storeRoot, sessionId)
+    await mkdir(from, { recursive: true })
+    await symlink(ws, join(from, 'checkpoints'), process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(store.loadSession(view(['m1']))).rejects.toThrow('real directory')
+    expect(await readdir(ws)).toEqual([])
+  })
+
+  it.runIf(process.platform !== 'win32')('creates owner-only snapshot directories, manifests and content', async () => {
+    await store.loadSession(view(['m1']))
+    await checkpoint(['m1'])
+    await store.captureFirstTouch(sessionId, await touch('project.txt', 'contents'))
+    const dir = store.sessionDir(sessionId)
+    for (const folder of [storeRoot, dir, join(dir, 'versions'), join(dir, 'checkpoints')]) {
+      expect((await stat(folder)).mode & 0o077).toBe(0)
+    }
+    for (const file of [join(dir, 'meta.json'), join(dir, 'checkpoints', checkpointFileName('m1')), join(dir, 'versions', (await versionFiles())[0]!)]) {
+      expect((await stat(file)).mode & 0o077).toBe(0)
+    }
+  })
+
   it('writes one dense manifest per message and makes the last current', async () => {
     await store.loadSession(view(['m1', 'm2']))
     await checkpoint(['m1', 'm2'])
@@ -155,7 +185,7 @@ describe('checkpoint creation', () => {
     expect((await store.preview(sessionId, 'm2')).skipped).toEqual([])
   })
 
-  it.runIf(posixOnly)('does not follow a symlink planted at a JSON temp name', async () => {
+  it.runIf(canLink)('does not follow a symlink planted at a JSON temp name', async () => {
     await store.loadSession(view(['m1']))
     const dir = join(storeRoot, sessionId, 'checkpoints')
     await mkdir(dir, { recursive: true })
@@ -193,7 +223,7 @@ describe('checkpoint creation', () => {
     expect(await readCheckpoint('m1').then(cp => cp.files)).toEqual({})
   })
 
-  it.runIf(posixOnly)('does not track symlinks', async () => {
+  it.runIf(canLink)('does not track symlinks', async () => {
     await store.loadSession(view(['m1']))
     await checkpoint(['m1'])
     const target = await touch('target.txt', 'one')

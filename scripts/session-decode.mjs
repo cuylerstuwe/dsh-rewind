@@ -10,6 +10,8 @@
  * as the DSH JSONL backend (`zstd.ts`). It is a pure, path-independent decode
  * utility: it never touches `~/.dsh` and never modifies the input.
  *
+ * Output paths must be new files. On POSIX they are created owner-only.
+ *
  * Usage:
  *   node scripts/session-decode.mjs <input.zstd>            # print plaintext to stdout
  *   node scripts/session-decode.mjs -o <out.txt> <input.zstd>  # write plaintext to <out.txt>
@@ -132,7 +134,7 @@ async function main() {
   try {
     const { text } = await decodeFile(src)
     if (out !== null) {
-      await writeFile(out, text)
+      await writeFile(out, text, { flag: 'wx', mode: 0o600 })
       console.log(`wrote ${src} -> ${out} (${text.length} chars)`)
     } else {
       process.stdout.write(text)

@@ -183,14 +183,13 @@ only after a non-null result, and unregister your own commands before `dispose`.
 
 ## Packaging your plugin next to the engine
 
-If your UI cannot work without the engine, install it as a dependency so adding
-your plugin adds the engine too:
+Build and pack this fork first. A plugin that embeds it can depend on the reviewed tarball using a local file spec, for example
 
 ```json
-{ "dependencies": { "dsh-rewind-plugin": ">=0.23.0" } }
+{ "dependencies": { "dsh-rewind-plugin": "file:./vendor/dsh-rewind-plugin-0.25.1.tgz" } }
 ```
 
-and insert its loader row in your bundle patch:
+Then insert its loader row in your bundle patch:
 
 ```yaml
 - insert:
@@ -209,12 +208,7 @@ it through your card — unless someone also installs it directly. Removing your
 plugin drops your row; the package goes only when nothing installed still
 depends on it and it is not a direct dependency.
 
-An injected engine gets no update entry of its own: reinstalling your plugin
-re-resolves it only when your range no longer accepts the installed version.
-Set the floor to the engine version you last verified — and raise it when you
-need a newer engine, so the two move together. The contract reports its major
-version, not the package version, so check the engine release when you build,
-not at runtime.
+Update the tarball reference when you verify a new engine build. The health route reports the contract version.
 
 Caveats:
 
@@ -222,7 +216,7 @@ Caveats:
   resolve the package by that name;
 - profiles install dependencies hoisted, so a transitive dependency resolves
   from the profile root;
-- the dependency range only guides installation; the runtime gate is
+- the runtime compatibility check is
   `health.contract`, which you already check.
 
 ## Configuring the engine

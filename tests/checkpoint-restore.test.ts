@@ -3,7 +3,8 @@
  * deletes, external changes, the over-cap rule, links and location pins,
  * version integrity, atomic per-file replacement and rerun convergence.
  */
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
+import { canCreateFileSymlinks } from './support/fs-links.ts'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -14,7 +15,7 @@ let ws: string
 let storeRoot: string
 let store: SnapshotStore
 const sessionId = 'restore-session'
-const posixOnly = process.platform !== 'win32'
+const canLink = await canCreateFileSymlinks()
 
 const view = (messageIds: readonly string[], version = 4): StoreSession => ({
   id: sessionId,
@@ -69,6 +70,38 @@ describe('dense restore semantics', () => {
     const outcome = await store.restoreAfter(sessionId, 'm2')
     expect(outcome.restored).toEqual([file])
     expect(await readFile(file, 'utf8')).toBe('one')
+  })
+
+  it('restores read-only files and preserves a pre-existing sibling', async () => {
+    await prepare(['m1'])
+    await checkpoint(['m1'])
+    const file = await touch('document', 'original')
+    const sibling = await touch('document.rewind-tmp', 'keep this')
+    await chmod(file, 0o444)
+    await capture(file)
+    await chmod(file, 0o644)
+    await writeFile(file, 'modified')
+    await chmod(file, 0o444)
+    try {
+      const outcome = await store.restoreAfter(sessionId, 'm1')
+      expect(outcome.failed).toEqual([])
+      expect(outcome.restored).toEqual([file])
+      expect(await readFile(file, 'utf8')).toBe('original')
+      expect((await stat(file)).mode & 0o200).toBe(0)
+      expect(await readFile(sibling, 'utf8')).toBe('keep this')
+    } finally {
+      await chmod(file, 0o644)
+    }
+  })
+
+  it('recognizes different bytes with the same size and an older timestamp', async () => {
+    await prepare(['m1'])
+    await checkpoint(['m1'])
+    const file = await touch('document', 'before')
+    await capture(file)
+    await writeFile(file, 'after!')
+    await utimes(file, new Date(0), new Date(0))
+    expect((await store.preview(sessionId, 'm1')).files).toEqual([{ path: file, action: 'restore' }])
   })
 
   it('uses the first later row for a path first tracked after the target', async () => {
@@ -147,7 +180,7 @@ describe('safety rules', () => {
     })
   })
 
-  it.runIf(posixOnly)('skips a path that became a symlink after capture', async () => {
+  it.runIf(canLink)('skips a path that became a symlink after capture', async () => {
     await prepare(['m1', 'm2'])
     await checkpoint(['m1'])
     const dir = join(ws, 'd')
@@ -170,7 +203,7 @@ describe('safety rules', () => {
     expect(await readFile(join(outside, 'file.txt'), 'utf8')).toBe('outside')
   })
 
-  it.runIf(posixOnly)('skips a path whose parent directory was repointed', async () => {
+  it.runIf(canLink)('skips a path whose parent directory was repointed', async () => {
     await prepare(['m1', 'm2'])
     await checkpoint(['m1'])
     const dir = join(ws, 'project')
@@ -205,7 +238,7 @@ describe('safety rules', () => {
     expect(await readFile(file, 'utf8')).toBe('too large')
   })
 
-  it.runIf(posixOnly)('does not follow a symlink planted at the restore temp name', async () => {
+  it.runIf(canLink)('does not follow a symlink planted at the restore temp name', async () => {
     await prepare(['m1', 'm2'])
     await checkpoint(['m1'])
     const file = await touch('a.txt', 'one')
@@ -276,7 +309,7 @@ describe('safety rules', () => {
     expect(first.failed).toHaveLength(1)
     // The temp file was cleaned up and the target is still the complete old file.
     expect(await readFile(file, 'utf8')).toBe('two')
-    await expect(stat(`${file}.rewind-tmp`)).rejects.toThrow()
+    expect(await readdir(ws)).toEqual(['a.txt'])
 
     const second = await store.restoreAfter(sessionId, 'm1')
     expect(second.restored).toEqual([file])

@@ -76,7 +76,7 @@ ctx.provide('connection', {
   },
 })
 
-const resolvedConfig = Config({ snapshotDir: snapRoot, dshHome: tmpRoot, maxFileBytes: CAP_BYTES })
+const resolvedConfig = Config({ snapshotDir: snapRoot, dshHome: tmpRoot, maxFileBytes: CAP_BYTES, fileCheckpointingEnabled: true })
 apply(ctx, resolvedConfig)
 // Let the injected fs/workingDirectory scope install its listeners before the
 // first synthesized step, as the loader does by awaiting the mount effect.

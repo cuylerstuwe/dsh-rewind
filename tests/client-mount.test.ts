@@ -10,6 +10,7 @@
  * detached method fails here instead of only in the browser. The official row
  * shape comes from `tests/support/chat-row.ts`.
  */
+import { rewindLog } from '../src/client/log.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, memo, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -246,8 +247,8 @@ describe('row takeover', () => {
   })
 
   it('reports a failed action render, keeping the official actions row', () => {
-    const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined)
-    const ours = (): unknown[][] => warn.mock.calls.filter(call => call[0] === '[dsh-rewind:action]')
+    const warn = vi.spyOn(rewindLog, 'warn').mockReturnValue(undefined)
+    const ours = (): unknown[][] => warn.mock.calls.filter(call => call[0] === 'action')
     const ledger = new FakeLedger([{ component: officialRow, options: { key: 'user' } }])
     const dispose = installRowAction({
       slots: ledger,

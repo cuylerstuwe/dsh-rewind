@@ -11,6 +11,7 @@
  * JSX), excluded from `tsconfig.json` (host, no JSX) — see the neighbouring
  * `client-dom.test.ts` comment.
  */
+import { rewindLog } from '../src/client/log.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PreviewOutcome } from '../src/client/host-api.ts'
@@ -97,10 +98,10 @@ describe('openPopover (a failed impact probe settles the modes step)', () => {
   })
 
   it('reports an unexpected probe fault and still settles the modes step', async () => {
-    const error = vi.spyOn(console, 'error').mockReturnValue(undefined)
+    const error = vi.spyOn(rewindLog, 'error').mockReturnValue(undefined)
     open(() => { throw new Error('probe boom') })
     await settle()
-    const ours = error.mock.calls.filter(call => call[0] === '[dsh-rewind:preview]')
+    const ours = error.mock.calls.filter(call => call[0] === 'preview')
     expect(ours).toHaveLength(1)
     expect((ours[0]?.[2] as Error).message).toBe('probe boom')
     expect(document.querySelector(`.${CLASS.popoverImpact}`)?.textContent)

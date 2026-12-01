@@ -4,6 +4,6 @@
 
 ## Checklist
 
-- [ ] Read [CONTRIBUTING.md](https://github.com/SiriLee/dsh-rewind/blob/main/CONTRIBUTING.md)
+- [ ] Read [CONTRIBUTING.md](https://github.com/cuylerstuwe/dsh-rewind/blob/main/CONTRIBUTING.md)
 - [ ] `npm run check` passes
 - [ ] Commit subjects follow Conventional Commits, in English

@@ -78,7 +78,7 @@ export type UiOwner = 'auto' | 'self'
 export const DEFAULT_UI_OWNER: UiOwner = 'auto'
 
 /** The default for {@link FileCheckpointingSettings.fileCheckpointingEnabled}. */
-export const DEFAULT_FILE_CHECKPOINTING_ENABLED = true
+export const DEFAULT_FILE_CHECKPOINTING_ENABLED = false
 
 /**
  * The live file-checkpointing switch (Claude Code's
@@ -110,9 +110,9 @@ export const Config = z.object({
   autoCleanupMaxAgeDays: z.number().step(1).min(1).default(DEFAULT_CLEANUP_CONFIG.maxAgeDays).volatile(),
 })
 
-/** Whether new checkpoints may be recorded. Absent config keeps the default (on). */
+/** Whether new checkpoints may be recorded. Recording requires explicit opt-in. */
 function isFileCheckpointingEnabled(config: Config | undefined): boolean {
-  return config?.fileCheckpointingEnabled?.get() !== false
+  return config?.fileCheckpointingEnabled?.get() === true
 }
 
 /**
@@ -212,14 +212,14 @@ async function captureFirstTouch(
       // A genuine resolution failure silently loses this path's checkpoint; a
       // cancelled run is expected and stays silent.
       if (!isFsAbort(error)) {
-        ctx.logger.warn(`[dsh-rewind] first-touch resolve failed for ${path}: ${error instanceof Error ? error.message : String(error)}`)
+        ctx.logger.warn('[dsh-rewind] first-touch resolve failed')
       }
       continue
     }
     // A non-local backend has no host path a node:fs restore could safely touch.
     if (fs.processPathFromHostPath(target.displayPath) === undefined) continue
     const { warnings } = await store.captureFirstTouch(agent.session.id, target.displayPath)
-    for (const warning of warnings) ctx.logger.warn(`[dsh-rewind] ${warning}`)
+    if (warnings.length) ctx.logger.warn('[dsh-rewind] checkpoint operation reported warnings')
   }
 }
 
@@ -279,14 +279,14 @@ function createCandidatesHandler(agentsOf: () => AgentLookup | undefined): Rewin
       const agents = agentsOf()
       if (agents === undefined) return failure('rewind/agents-unavailable', 'agent registry is unavailable')
       const agent = agents.get(sessionId as SessionId)
-      if (agent === undefined) return failure('rewind/session-not-found', `session ${sessionId} is not attached`)
+      if (agent === undefined || isSubagentSession(agent.session)) return failure('rewind/session-not-found', 'session is unavailable')
       // Full surface (the store's 100-candidate window), not the loaded chat window.
       return Response.json({
         ok: true,
         value: { candidates: listRewindCandidates(agent.session.snapshotEvents(), agent.session.surface.nodes) },
       } satisfies CandidatesResult)
-    } catch (error) {
-      return failure('rewind/failed', error instanceof Error ? error.message : String(error))
+    } catch {
+      return failure('rewind/failed', 'candidate lookup failed')
     }
   }
 }
@@ -369,8 +369,8 @@ function createContractHandlers(deps: ContractRouteDeps): {
       return contractFailure('internal', 'the agent registry is unavailable')
     }
     const agent = agents.get(sessionId as SessionId)
-    if (agent === undefined) {
-      return contractFailure('session-not-found', `session ${sessionId} is not attached`)
+    if (agent === undefined || isSubagentSession(agent.session)) {
+      return contractFailure('session-not-found', 'session is unavailable')
     }
     return agent
   }
@@ -388,7 +388,7 @@ function createContractHandlers(deps: ContractRouteDeps): {
     }
     const result = await deps.engine.preview({ session: agent.session, seq })
     if (!result.ok) {
-      if (result.code === 'internal') deps.logError(`[dsh-rewind] preview failed: ${result.message}`)
+      if (result.code === 'internal') deps.logError('[dsh-rewind] preview failed')
       return contractFailure(result.code, result.message)
     }
     const { headSeq, withdraw, files } = result.value
@@ -418,9 +418,9 @@ function createContractHandlers(deps: ContractRouteDeps): {
     if (mode !== 'conversation' && mode !== 'files' && mode !== 'both') {
       return contractFailure('bad-request', 'mode must be conversation, files or both')
     }
-    const result = await deps.engine.commit({ agent, seq, headSeq, mode })
+    const result = await deps.engine.commit({ agent, seq, headSeq, mode, signal: request.signal })
     if (!result.ok) {
-      if (result.code === 'internal') deps.logError(`[dsh-rewind] commit failed: ${result.message}`)
+      if (result.code === 'internal') deps.logError('[dsh-rewind] commit failed')
       return contractFailure(result.code, result.message)
     }
     await deps.syncFiles(agent, result.value.files)
@@ -445,8 +445,8 @@ function createContractHandlers(deps: ContractRouteDeps): {
   const guard = (handler: RewindFetchHandler): RewindFetchHandler => async (request) => {
     try {
       return await handler(request)
-    } catch (error) {
-      deps.logError(`[dsh-rewind] contract route failed: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      deps.logError('[dsh-rewind] contract route failed')
       return contractFailure('internal', 'internal error')
     }
   }
@@ -583,7 +583,7 @@ async function maybeRunAutoCleanup(
     // path — a logger on an already-disposed context — so an unload can never
     // surface as an unhandled rejection.
     try {
-      ctx.logger.warn(`[dsh-rewind] snapshot auto-cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+      ctx.logger.warn('[dsh-rewind] snapshot auto-cleanup failed')
     } catch {
       // The context is disposed and its logger is gone: nothing left to report.
     }
@@ -676,9 +676,9 @@ export function apply(ctx: Context, config?: Config): void {
     try {
       if (lifecycle.signal.aborted) return
       const { warnings } = await store.loadSession(storeSessionOf(session), { force: true })
-      for (const warning of warnings) ctx.logger.warn(`[dsh-rewind] ${warning}`)
-    } catch (error) {
-      ctx.logger.warn(`[dsh-rewind] checkpoint store load failed for ${session.id}: ${error instanceof Error ? error.message : String(error)}`)
+      if (warnings.length) ctx.logger.warn('[dsh-rewind] checkpoint operation reported warnings')
+    } catch {
+      ctx.logger.warn('[dsh-rewind] checkpoint store load failed')
     }
   }, { global: true })
 
@@ -714,13 +714,13 @@ export function apply(ctx: Context, config?: Config): void {
       }
       if (batch.length === 0) return decision
       const { warnings } = await store.createCheckpoints(session.id, session.header.version, batch)
-      for (const warning of warnings) ctx.logger.warn(`[dsh-rewind] ${warning}`)
-    } catch (error) {
+      if (warnings.length) ctx.logger.warn('[dsh-rewind] checkpoint operation reported warnings')
+    } catch {
       // A checkpoint failure must not consume the user's message. Drop the
       // current reference so this turn's later first touches are skipped, and
       // let the next admitted step retry from the same tracked set.
       await store.abandonCurrent(agent.session.id).catch(() => undefined)
-      ctx.logger.warn(`[dsh-rewind] checkpoint creation failed: ${error instanceof Error ? error.message : String(error)}`)
+      ctx.logger.warn('[dsh-rewind] checkpoint creation failed')
     }
     return decision
   }, { prepend: true, global: true })
@@ -738,10 +738,20 @@ export function apply(ctx: Context, config?: Config): void {
           path,
           methods,
           requestBody: 'buffered',
-          fetch: handler,
+          fetch: async request => {
+            const site = request.headers.get('sec-fetch-site')
+            if (site === 'cross-site' || site === 'same-site') {
+              return Response.json({ ok: false, error: { code: 'bad-request', message: 'same-origin requests only' } }, {
+                status: 403, headers: { 'cache-control': 'no-store' },
+              })
+            }
+            const response = await handler(request)
+            response.headers.set('Cache-Control', 'no-store')
+            return response
+          },
         }), `dsh-rewind ${path} route`)
       } catch (error) {
-        ctx.logger.error(`[dsh-rewind] route registration failed for ${path}: ${error instanceof Error ? error.message : String(error)}`)
+        ctx.logger.error(`[dsh-rewind] route registration failed for ${path}`)
       }
     }
     // The public engine contract.
@@ -782,8 +792,8 @@ export function apply(ctx: Context, config?: Config): void {
         } else {
           await captureFirstTouch(ctx, fs, workingDirectory, store, exec)
         }
-      } catch (error) {
-        ctx.logger.warn(`[dsh-rewind] first-touch capture failed for ${exec.name}: ${error instanceof Error ? error.message : String(error)}`)
+      } catch {
+        ctx.logger.warn('[dsh-rewind] first-touch capture failed')
       }
       return next()
     })

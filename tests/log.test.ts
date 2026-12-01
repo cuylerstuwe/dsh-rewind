@@ -1,15 +1,4 @@
-/**
- * @vitest-environment jsdom
- *
- * dsh-rewind client logger layering: `error`/`warn` are the always-on anomaly
- * guard, while `info`/`debug` only print once the
- * `localStorage['dsh-rewind.debug']` switch selects the namespace — so a
- * normal user's console stays clean by default, and a reporter flips one key
- * to see the verbose internals. Pins: always-on levels, default-off verbose,
- * wildcard / exact / comma-separated namespace matching, empty=off, and that
- * gated verbose lines route to the always-visible `console.info` (never the
- * `console.debug` "Verbose" level Chrome hides by default).
- */
+/** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { rewindLog } from '../src/client/log.ts'
 
@@ -37,9 +26,14 @@ afterEach(() => {
 })
 
 describe('log layering (verbose off by default)', () => {
-  it('emits error/warn unconditionally (anomaly guard)', () => {
+  it('keeps errors and warnings local and opt-in', () => {
     const error = vi.spyOn(console, 'error').mockReturnValue(undefined)
     const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined)
+    rewindLog.error('settings', 'boom')
+    rewindLog.warn('hiding', 'anomaly')
+    expect(error).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+    window.localStorage.setItem(KEY, 'dsh-rewind*')
     rewindLog.error('settings', 'boom')
     rewindLog.warn('hiding', 'anomaly')
     expect(error).toHaveBeenCalledTimes(1)

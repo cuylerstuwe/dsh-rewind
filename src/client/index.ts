@@ -183,7 +183,7 @@ export function apply(ctx: ClientContext): void {
       }
     })()
     const checkpointingEnabled = (): boolean =>
-      settingsScope?.getSnapshot().value?.fileCheckpointingEnabled !== false
+      settingsScope?.getSnapshot().value?.fileCheckpointingEnabled === true
     /** The live owner policy both takeover faces read (never cached). */
     const readOwner = (): UiOwner =>
       settingsScope?.getSnapshot().value?.uiOwner === 'self' ? 'self' : 'auto'

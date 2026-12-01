@@ -179,6 +179,11 @@ function isCommitValue(value: unknown): value is CommitValue {
 function init(signal: AbortSignal): RequestInit {
   return {
     method: 'POST',
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
     headers: { 'content-type': 'application/json' },
     signal,
   }

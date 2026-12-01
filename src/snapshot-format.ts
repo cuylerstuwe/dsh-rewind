@@ -130,19 +130,18 @@ export interface PruneStaleReport {
   readonly dryRun: boolean
 }
 
-/** Sanitize a message id into a safe path segment. */
+// These basenames are devices even with an extension on Windows.
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu
+
 export function safeFileId(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]/g, '_')
+  const stem = value.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 180)
+  return DEVICE_NAME.test(stem) ? '_' + stem : stem
 }
 
-/**
- * Sanitize a session id into a safe path segment. Real ids are harness-minted
- * UUIDs; a hostile id must never traverse out of the store root. Bare `.` and
- * `..` are the only values the charset permits that alias the root or parent.
- */
-export function safeSessionId(sessionId: string): string {
-  const safe = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
-  return safe === '' || safe === '..' || safe === '.' ? 'session' : safe
+/** Keep canonical DSH ids. Give other spellings independent, portable directories. */
+export function safeSessionId(id: string): string {
+  if (/^[a-z0-9_-][a-z0-9._-]{0,179}$/u.test(id) && !id.endsWith('.') && !DEVICE_NAME.test(id)) return id
+  return '~' + createHash('sha256').update(id).digest('hex')
 }
 
 /** First 8 hex digits of a SHA-256 digest. */
@@ -166,6 +165,18 @@ export function versionFileName(path: string, v: number): string {
 }
 
 const VERSION_NAME = /^[0-9a-f]{16}@v[1-9][0-9]*$/
+
+const CHECKPOINT_NAME = /^[a-zA-Z0-9._-]+-[0-9a-f]{8}\.json$/u
+const TEMP_NAME = /^\.dsh-rewind-[0-9a-f-]{36}\.tmp$/u
+
+export function isCheckpointFileName(name: string): boolean {
+  return CHECKPOINT_NAME.test(name)
+}
+
+/** Include interrupted writes from this build and the legacy fixed temp name. */
+export function isStoreTemp(name: string, matches: (name: string) => boolean): boolean {
+  return TEMP_NAME.test(name) || (name.endsWith('.tmp') && matches(name.slice(0, -4)))
+}
 
 /** Whether `name` is a valid version file name written by this build. */
 export function isVersionFileName(name: string): boolean {
@@ -216,7 +227,7 @@ export function parseCheckpoint(raw: unknown): Checkpoint | undefined {
   for (const [path, value] of Object.entries(rawFiles as Record<string, unknown>)) {
     if (!isAbsolute(path)) return undefined
     const state = parseFileState(value)
-    if (state === undefined) return undefined
+    if (state === undefined || (state.blob !== null && state.blob !== versionFileName(path, state.v))) return undefined
     files[path] = state
   }
   return { store: CURRENT_STORE_VERSION, messageId, time, files }
@@ -238,7 +249,7 @@ function parseFileState(raw: unknown): FileState | undefined {
   const mode = record['mode']
   if (mode !== undefined && (!isSafeNonNegativeInteger(mode) || mode > 0o7777)) return undefined
   const parent = record['parent']
-  if (parent !== undefined && (typeof parent !== 'string' || parent.length === 0)) return undefined
+  if (parent !== undefined && (typeof parent !== 'string' || !isAbsolute(parent))) return undefined
   return {
     v,
     blob,

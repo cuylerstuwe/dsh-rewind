@@ -82,9 +82,7 @@ file is over the size cap, and a path with no recorded row. Every skipped path i
 with its reason, and every failed file is listed separately. A delete is not
 blocked by the cap.
 
-The comparison uses a `(size, mtime)` fast path before reading bytes. A tool that
-sets a file's mtime backwards while keeping its size can therefore hide one
-change from the comparison — the same trade-off Claude Code makes.
+The store compares equal-sized files by bytes, including files with restored or backdated timestamps.
 
 ## 4. Boundary 1: history before a file ever entered tracking
 

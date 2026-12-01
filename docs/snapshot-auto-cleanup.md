@@ -1,6 +1,6 @@
 # Snapshot cleanup
 
-The plugin records a **file checkpoint for each user message**, so a rewind can
+With snapshot backups enabled, the plugin records a **file checkpoint for each user message**, so a rewind can
 restore the files a turn changed. Checkpoints live per session: one dense
 manifest per message under `checkpoints/`, shared content versions under
 `versions/`, and a `meta.json` marker. Together they are the session's
@@ -37,11 +37,7 @@ triggered it.
 
 ## Safety
 
-- Cleanup removes whole **session snapshot directories** — the per-message
-  checkpoints, their shared versions, the `meta.json` marker, and any old-format
-  snapshot members still sitting in that directory. New storage and old data are
-  deleted together; nothing is parsed or migrated first. Your conversation is
-  never touched, and the plugin never rewrites or deletes your session history.
+- Cleanup requires a current-format `meta.json` and a `checkpoints` directory. Only recognized checkpoint, version and temporary filenames are eligible for deletion. Unmarked, newer and mixed-layout directories are left for manual review. The configured snapshot root must be a directory dedicated to this plugin.
 - Automatic cleanup never removes your **active** session's snapshots — only
   sessions that have been idle past the cutoff.
 

@@ -35,7 +35,7 @@ import {
 const t = (key: string): string => key
 
 /** The composition (base) layer the fake host resolves under the user layer. */
-const BASE = { fileCheckpointingEnabled: true, autoCleanupEnabled: false, autoCleanupMaxAgeDays: 30 } as const
+const BASE = { fileCheckpointingEnabled: false, autoCleanupEnabled: false, autoCleanupMaxAgeDays: 30 } as const
 
 /** One recorded entry write. */
 type Write = { readonly op: 'set' | 'unset'; readonly path: readonly string[]; readonly value?: unknown }
@@ -165,20 +165,19 @@ describe('field specs (what this card adds to the harness form model)', () => {
     expect(view.writes).toEqual([{ op: 'set', path: ['autoCleanupEnabled'], value: true }])
   })
 
-  it('stages file checkpointing off, then clears it back to the default', async () => {
+  it('records an explicit choice when file snapshots are enabled and disabled', async () => {
     const view = mount()
     const backup = (): HTMLButtonElement | null => view.switch('backup.title')
-    expect(backup()?.getAttribute('aria-checked')).toBe('true')
-    click(backup())
     expect(backup()?.getAttribute('aria-checked')).toBe('false')
-    expect(view.root.textContent).toContain('backup.off')
-    click(view.save())
-    await vi.waitFor(() => { expect(view.writes).toContainEqual({ op: 'set', path: ['fileCheckpointingEnabled'], value: false }) })
-
-    click(backup())
-    expect(view.root.textContent).toContain('backup.on')
-    click(view.save())
-    await vi.waitFor(() => { expect(view.writes).toContainEqual({ op: 'unset', path: ['fileCheckpointingEnabled'] }) })
+    for (const enabled of [true, false]) {
+      click(backup())
+      expect(backup()?.getAttribute('aria-checked')).toBe(String(enabled))
+      expect(view.root.textContent).toContain(enabled ? 'backup.on' : 'backup.off')
+      click(view.save())
+      await vi.waitFor(() => {
+        expect(view.writes).toContainEqual({ op: 'set', path: ['fileCheckpointingEnabled'], value: enabled })
+      })
+    }
   })
 
   it('blocks the whole save on an unparsable day count (the number field spec)', async () => {

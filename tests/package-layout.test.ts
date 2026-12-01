@@ -34,6 +34,9 @@ const pkg: {
   exports?: Record<string, unknown>
   scripts?: Record<string, string>
   dsh?: { bundle?: { patch?: string }; client?: { platform?: string; inject?: string[] } }
+  dependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
   peerDependencies?: Record<string, string>
   devDependencies?: Record<string, string>
   engines?: Record<string, string>
@@ -54,20 +57,29 @@ async function exists(path: string): Promise<void> {
 describe('package layout', () => {
   it('ships every artifact the plugin needs at install time', () => {
     expect(pkg.name).toBe('dsh-rewind-plugin')
-    expect(pkg.private).not.toBe(true)
+    expect(pkg.private).toBe(true)
     for (const entry of [
       'lib',
       'cordis.patch.yml',
       'docs/DETAIL.md',
-      'docs/DETAIL.zh.md',
       'docs/preview.svg',
-      'docs/preview.zh.svg',
       'SECURITY.md',
       // Read by the harness as package resources, not only by the repository.
-      'locale/*.json',
+      'locale/en.json',
       'assets/icon.svg',
     ]) {
       expect(pkg.files, `files must include ${entry}`).toContain(entry)
+    }
+  })
+
+  it('installs without dependencies or lifecycle scripts', () => {
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual([])
+    expect(Object.keys(pkg.optionalDependencies ?? {})).toEqual([])
+    for (const peer of Object.keys(pkg.peerDependencies ?? {})) {
+      expect(pkg.peerDependenciesMeta?.[peer]?.optional).toBe(true)
+    }
+    for (const hook of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack']) {
+      expect(pkg.scripts?.[hook]).toBeUndefined()
     }
   })
 
@@ -83,7 +95,7 @@ describe('package layout', () => {
     expect(pkg.main).toBe('lib/index.js')
     expect(pkg.types).toBe('lib/types/index.d.ts')
     expect(Object.keys(pkg.exports ?? {}).sort())
-      .toEqual(['.', './client', './locale/*.json', './package.json'])
+      .toEqual(['.', './client', './locale/en.json', './package.json'])
   })
 
   it('declares the display metadata the Plugins page reads', async () => {
@@ -95,11 +107,9 @@ describe('package layout', () => {
     const bytes = await readFile(join(root, icon!.slice(2)))
     expect(bytes.byteLength).toBeLessThanOrEqual(256 * 1024)
 
-    // Every shipped locale file is discovered from disk, so adding a language
-    // needs no edit here. The two baseline locales must always be present.
     const localeDir = join(root, 'locale')
     const files = (await readdir(localeDir)).filter(file => file.endsWith('.json')).sort()
-    expect(files).toEqual(expect.arrayContaining(['en.json', 'zh.json']))
+    expect(files).toEqual(['en.json'])
     for (const file of files) {
       const raw = await readFile(join(localeDir, file), 'utf8')
       const locale = JSON.parse(raw) as { meta?: { title?: string; description?: string } }

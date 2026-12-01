@@ -8,6 +8,7 @@
  *
  * @module tests/engine-contract
  */
+import { canCreateFileSymlinks } from './support/fs-links.ts'
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -25,6 +26,7 @@ import { rewindMarkerDefinition } from '../src/client/marker-node.ts'
 import { testConfig } from './helpers.ts'
 
 const CAP_BYTES = 1024
+const canLink = await canCreateFileSymlinks()
 const V1 = '/api/dsh-rewind/v1'
 
 /** One exact route as the fake Connection registry stores it. */
@@ -301,6 +303,19 @@ function valueOf(result: Record<string, unknown>): Record<string, unknown> {
   return result['value'] as Record<string, unknown>
 }
 
+describe('browser request privacy', () => {
+  it('keeps rewind responses out of caches and requires same-origin browser calls', async () => {
+    const h = await harness()
+    const route = h.routes.get(V1 + '/health')!
+    const url = 'http://localhost' + V1 + '/health'
+    for (const [site, status] of [['same-origin', 200], ['cross-site', 403], ['same-site', 403]] as const) {
+      const response = await route.fetch(new Request(url, { headers: { 'sec-fetch-site': site } }))
+      expect(response.status).toBe(status)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+    }
+  })
+})
+
 describe('v1 health', () => {
   it('reports the contract major over GET', async () => {
     const h = await harness()
@@ -396,6 +411,23 @@ describe('v1 preview', () => {
     const files = valueOf(result)['files'] as Record<string, unknown>
     expect(files['available']).toBe(true)
     expect(files['changes']).toEqual([{ path: file, action: 'restore' }])
+  })
+
+  it.each(['{"project":"keep"}', 'x'.repeat(5000)])('preserves unrelated metadata and allows a conversation rewind', async (contents) => {
+    const h = await harness()
+    const session = h.session('unrecognized-store')
+    const dir = join(h.snap, session.id)
+    const metadata = join(dir, 'meta.json')
+    await mkdir(dir, { recursive: true })
+    await writeFile(metadata, contents)
+    const first = h.appendUser(session)
+    expect(valueOf((await h.preview(session, first.seq)).result)['files']).toEqual({
+      available: false, reason: 'store-unsupported',
+    })
+    const { result } = await h.commit(session, { seq: first.seq, headSeq: session.seq - 1, mode: 'both' })
+    expect(valueOf(result)['conversation']).toEqual({ rewound: true })
+    expect(valueOf(result)['files']).toEqual({ applied: false, reason: 'store-unsupported' })
+    expect(await readFile(metadata, 'utf8')).toBe(contents)
   })
 
   it('reports store-unsupported as an availability reason', async () => {
@@ -662,7 +694,7 @@ describe('v1 commit', () => {
     expect(value['files']).toEqual({ applied: false, reason: 'no-checkpoint' })
   })
 
-  it.skipIf(process.platform === 'win32')('reports a replaced parent as parent-changed', async () => {
+  it.runIf(canLink)('reports a replaced parent as parent-changed', async () => {
     const h = await harness()
     const session = h.session('commit-skipped-parent')
     const first = await h.runUserStep(session, 'first')
@@ -681,7 +713,7 @@ describe('v1 commit', () => {
     expect(files['skipped']).toEqual([{ path: file, reason: 'parent-changed' }])
   })
 
-  it.skipIf(process.platform === 'win32')('reports an unsafe target path as skipped', async () => {
+  it.runIf(canLink)('reports an unsafe target path as skipped', async () => {
     const h = await harness()
     const session = h.session('commit-skipped-unsafe')
     const first = await h.runUserStep(session, 'first')

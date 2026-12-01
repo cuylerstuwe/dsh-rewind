@@ -19,16 +19,15 @@ first), and the docs live under `docs/` with an index in `docs/README.md`.
 ## Setup and commands
 
 ```sh
-npm install            # devDeps from the npm registry
-npm run build          # esbuild → lib/ (host ESM + client closure + types)
+npm ci --ignore-scripts # install the locked development dependencies
+npm run build          # Rolldown → lib/ (host ESM + client closure + types)
 npm run check          # one-shot full gate: typecheck + build + test + verify:host + pack --dry-run
 npm run typecheck      # tsc --noEmit (host / client / client-test)
 npm test               # vitest: unit + compatibility suites (prebuilt-artifact checks skip until npm run build)
 npm run verify:host    # end-to-end host verification (full check suite)
 ```
 
-`prepack` runs the build, so `npm pack` / `npm publish` always carry a fresh
-`lib/`; installs never trigger a build.
+Run `npm run check` before `npm pack --ignore-scripts`. The resulting local tarball contains the built plugin.
 
 ## Before you open a PR
 
@@ -53,8 +52,7 @@ npm run verify:host    # end-to-end host verification (full check suite)
     boundary, mutation gates, containment, crash handling).
   - **`SECURITY.md`** — any change to the reporting policy (channel,
     supported versions, response expectations).
-- Bilingual docs use the `.md` / `.zh.md` file split; keep the two mirrors in
-  sync.
+- Write documentation and interface copy in English.
 - Cross-links between docs are relative.
 
 ## Testing expectations
@@ -68,8 +66,6 @@ npm run verify:host    # end-to-end host verification (full check suite)
   (`compat-invariants` / `compat-interop` / `compat-gaps`) and
   `scripts/verify-host.mjs`.
 
-## Releasing
+## Distribution
 
-Releases are CI-driven via GitHub Actions Trusted Publishing (OIDC, no stored
-token): push a `v<version>` tag and CI publishes with Sigstore provenance. Full
-details: `docs/release/release.md`.
+Install the local tarball as described in the [README](README.md). The fork has no registry publication workflow.

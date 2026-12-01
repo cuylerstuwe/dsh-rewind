@@ -10,8 +10,7 @@ the security model in `security-model.md`, and compatibility findings in
 
 One thing: rewind a conversation **in place** to any earlier user message —
 never forking a session or switching windows — with an optional Claude-Code-
-style workspace file restore (`both` mode). No network, no git operations, no
-credentials access.
+style workspace file restore (`both` mode). Browser requests use the current DSH origin.
 
 ## Module layering
 
@@ -50,12 +49,11 @@ src/client/host-api.ts  v1 contract client (health, preview, commit) + internal 
 src/client/claim.ts     third-party takeover store (data-dsh-rewind-claim)
 src/client/errors.ts    contract code → dictionary key mapping
 src/client/settings-card.tsx  settings form on the bundle page (plugins.bundle.config)
-src/client/locales.ts   per-language copy registry (LocaleNamespaceMap)
+src/client/locales.ts   English copy registry (LocaleNamespaceMap)
 src/client/styles.ts    injected styles (dsh design tokens)
 src/client/build-info.ts  client build identity (__DSH_REWIND_VERSION__ / __DSH_REWIND_BUILD__)
 src/client/log.ts       client logger (namespaced, dsh-rewind.debug-gated)
-scripts/build.mjs       esbuild: lib/index.js (host ESM) + lib/client.js (loader closure) + .d.ts
-scripts/update-badge.mjs       regenerate the tests badge (CI only)
+scripts/build.mjs       Rolldown: lib/index.js (host ESM) + lib/client.js (loader closure) + .d.ts
 scripts/verify-host.mjs end-to-end host verification (checkpoint pipeline + restore)
 scripts/session-decode.mjs / session-encode.mjs  `.jsonl.zstd` codec (test fixtures)
 tests/                  vitest suites (rewind / checkpoint / client / lifecycle / compatibility)
@@ -145,8 +143,7 @@ tools/execute       first touch: for write / edit / apply_patch, before the
 load / GC           read meta, drop malformed/orphan manifests, retain the
                     bounded window, reclaim unreferenced versions; current
                     stays undefined until the next admitted step.
-pruneStale          stale-session sweep deletes the session directory
-                    (new storage and old members), independent of references.
+pruneStale          clears inactive current-format stores with a recognized layout.
 ```
 
 ## Open directions
@@ -156,8 +153,5 @@ Ideas under consideration, not commitments:
 - **Multi-process identity/lock**: the current in-flight guard is
   per-process; a cross-process exclusive lock would cover multiple host
   processes on one worktree.
-- **Locale expansion**: copy lives in per-language dictionaries registered through
-  `CLIENT_DICTS`; adding a language is a dictionary plus its
-  `locale/<tag>.json` metadata, with no wiring or test edits.
 - **Composer re-send polish**: the target text is already refilled after a
   rewind; a first-class "edit and re-send" affordance is a small extension.

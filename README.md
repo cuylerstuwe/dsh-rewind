@@ -2,18 +2,14 @@
 
 DeepSeek Harness plugin: **in-window conversation rewind to any earlier user message**.<br />No forking, no window switch, with optional workspace-file restore — Claude Code-style `/rewind` semantics.
 
-English | [中文](README.zh.md)
-
-[![npm version](https://img.shields.io/npm/v/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
-[![npm downloads](https://img.shields.io/npm/dt/dsh-rewind-plugin.svg)](https://www.npmjs.com/package/dsh-rewind-plugin)
-[![tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fgist.githubusercontent.com%2FSiriLee%2Fdb3b9260351c2b26eb3d201c2ed29df1%2Fraw%2Fbadge.json)](https://github.com/SiriLee/dsh-rewind/actions/workflows/ci.yml)
+This English-only fork runs inside your existing DSH profile. Conversation rewind works immediately. Enable **Snapshot backups** in the plugin settings to record file contents for later restore.
 
 ![Rewind to an earlier message, with optional file restore](docs/preview.svg)
 
 A deliberately focused plugin with one job: **rewind to any user message, no matter how far back, in place** — and conveniently **restore the files it changed** along the way.
 
 - **In-place rewind, no new session** — the target message and everything after it are withdrawn from the model context *and* the rendered transcript, and the target's prompt is restored into the input field so you can re-send or edit it. It all happens inside the original session: no new branch, no leftover copy.
-- **Conversation and files rewind together** — Claude Code-aligned behavior: automatically tracks DSH's file edits as you work, allowing you to quickly undo changes and rewind to previous states if anything gets off track.
+- **Conversation and files rewind together** — When snapshot backups are enabled, the plugin tracks DSH's file edits as you work, allowing you to quickly undo changes and rewind to previous states if anything gets off track.
 - **Safety guarantees** — the session log only ever appends rewind markers and is never deleted or rewritten; file backup and restore are hardened; tests are comprehensive, and maintenance continues across DSH upgrades. Security model: [docs/security-model.md](docs/security-model.md).
 
 ## Preview
@@ -31,22 +27,25 @@ Every user message carries a **↶ rewind** button in its action row. Clicking i
   </tr>
 </table>
 
-## Install
+## Install this fork
 
-**Command line**:
+Build a reviewed checkout with Node 24.15 or later on the Node 24 line, or Node 26.
 
 ```sh
-dsh plugin --profile <name> add dsh-rewind-plugin
+git clone https://github.com/cuylerstuwe/dsh-rewind.git
+cd dsh-rewind
+npm ci --ignore-scripts
+npm run check
+npm pack --ignore-scripts
 ```
 
-**Graphical interface**: the **Plugins** page → **Add plugin** → enter `dsh-rewind-plugin` → install.
+Give DSH the absolute path to the resulting local tarball. Replace the profile name and path with yours.
 
-<img src="assets/screenshots/add-plugin.png" width="600" alt="Add plugin dialog: enter dsh-rewind-plugin in the field"><br>
+```sh
+dsh plugin --profile <name> add "/absolute/path/to/dsh-rewind-plugin-0.25.1.tgz"
+```
 
-The default install is built for the latest stable DSH release. If you are on a different DSH version, find a matching one in [Releases](https://github.com/SiriLee/dsh-rewind/releases).
-
-> [!WARNING]
-> The npm name `dsh-rewind` belongs to another author's package — install with `dsh-rewind-plugin`.
+The Plugins page also accepts the absolute path of the built directory. This fork keeps the upstream package ID for DSH compatibility. A bare package name selects the upstream registry build. If that build is already installed, remove it from the profile before adding this fork.
 
 ## Usage
 
@@ -68,9 +67,9 @@ The default install is built for the latest stable DSH release. If you are on a 
 
 ## Snapshot management
 
-As you work with dsh-rewind, checkpointing automatically captures the state of your code before each prompt you send that starts a turn. This creates the session's **snapshots** and saves them to `<dsh home>/rewind-snapshots/` (default: `~/.dsh/rewind-snapshots/`). The plugin keeps file snapshots for the 100 most recent checkpoints in a session. Discarding an older checkpoint deletes the snapshot files that no remaining checkpoint references.
+**Snapshot backups** is off by default. Turn it on in the plugin's configuration card to record the state of tracked files before a turn edits them. Turning it off stops new captures. Existing checkpoints can still be used for restore.
 
-The **Snapshot backups** feature (on by default) controls checkpointing. It can be switched off in this plugin's configuration card. When off, no new snapshots are created; file changes made while off cannot be restored. Users who do not need file restore can avoid the extra copies and read/write overhead.
+Snapshots contain file contents and absolute paths. They are stored on the DSH host under `<dsh home>/rewind-snapshots/` (usually `~/.dsh/rewind-snapshots/`). Each session keeps its 100 most recent checkpoints. Dropping an older checkpoint also reclaims file versions that it alone referenced.
 
 The **Snapshot auto-cleanup** feature (off by default) deletes the snapshot directories of long-inactive sessions when enabled, once the session has been idle for about 30 days (by default). Configure and review it in this plugin's configuration card (the auto-cleanup switch and the idle-day cutoff). See [Snapshot auto-cleanup](docs/snapshot-auto-cleanup.md) for details.
 
@@ -160,36 +159,17 @@ dsh-rewind provides the contract. Third-party DSH plugins can use dsh-rewind as 
 
 Details: [engine contract](docs/contracts/engine-v1.md) and [integration guide](docs/contracts/integration.md).
 
-## Security
+## Privacy and security
 
-This plugin only appends rewind-marker events to the session log; it never deletes or rewrites logged history. Workspace files are written only when you choose "conversation and files"; backups are stored under `<dsh home>/rewind-snapshots/`; restores draw only from those backups. It never touches your git repository, makes no network requests, and accesses no credentials. For sessions you've left inactive for a long time, a snapshot auto-cleanup (off by default) can remove their snapshot directory in whole, leaving the active session and the chat log untouched. Full security model: [docs/security-model.md](docs/security-model.md); to report a vulnerability, see [SECURITY.md](SECURITY.md).
+The browser sends rewind requests to the current DSH origin. It rejects redirects and requests uncached responses. The plugin has no analytics endpoint. Browser diagnostics are opt-in. DSH controls authentication, session logging, model traffic and its own telemetry settings.
+
+Rewind appends a marker to the session log. Withdrawn messages remain in that log. Opt-in snapshots may contain sensitive files edited through DSH, including files outside the project that DSH permits the session to edit. Local users with access to the host account can read them. See the [security model](docs/security-model.md).
 
 ## Development
 
-```sh
-npm install            # devDeps from the npm registry
-npm run check          # one-shot full gate: typecheck + build + test + verify:host + pack --dry-run
-npm run typecheck      # tsc on all three surfaces (host + client + client-test)
-npm test               # vitest: all unit and compatibility suites
-npm run build          # esbuild: lib/index.js (host ESM) + lib/client.js (loader closure) + .d.ts
-node scripts/verify-host.mjs   # end-to-end verification of the built artifact
-```
+`npm run check` type-checks, builds both entry points, exercises the test suites and host integration, checks the preview asset and inspects the package layout. The package is private to npm and ships without install hooks or npm runtime dependencies. The host supplies its configuration schema, React and UI primitives. The build and tests share the locked Rolldown bundler.
 
-`prepack` runs the full build, so `npm pack` / `npm publish` always ship a complete `lib/`. Install from npm or a packed tarball — a git checkout has no built `lib/`.
-
-Maintainers: the source layout and architecture are in [docs/architecture.md](docs/architecture.md); the harness interface reference is in [docs/harness-reference.md](docs/harness-reference.md).
-
-Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Release
-
-Releases go out through GitHub Actions Trusted Publishing (OIDC, no stored `NPM_TOKEN`): push a `v<version>` tag and CI publishes with Sigstore provenance.
-
-```sh
-npm version patch && git push origin <branch> --tags
-```
-
-One-time npm-side setup and the full workflow details: [docs/release/release.md](docs/release/release.md).
+See the [contributing guide](CONTRIBUTING.md) and [architecture](docs/architecture.md).
 
 ## License
 

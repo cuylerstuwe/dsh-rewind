@@ -11,16 +11,15 @@
  *
  * All mutations run under a per-session promise lock. The newest 100 manifests
  * are retained; versions referenced by none of them are deleted after each new
- * checkpoint and on load. Old per-call snapshot layouts are never read: the
- * stale-session sweep removes their members with the entire session directory.
+ * checkpoint and on load. The stale-session sweep requires a current store layout.
  *
  * @module dsh-rewind/snapshot
  */
 
-import { constants, type Stats } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
-import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import type { Stats } from 'node:fs'
+import { lstat, mkdir, readdir, rm, rmdir, stat, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
 import {
   CHECKPOINTS_DIR,
   CURRENT_STORE_VERSION,
@@ -29,6 +28,9 @@ import {
   UnknownStoreVersionError,
   checkpointFileName,
   checkpointToJson,
+  isCheckpointFileName,
+  isStoreTemp,
+  isVersionFileName,
   metaToJson,
   parseCheckpoint,
   parseMeta,
@@ -43,11 +45,14 @@ import {
   type SkippedPath,
 } from './snapshot-format.ts'
 import {
+  checkStoreDirectory,
+  copyRegularAtomic,
   dirSizeAndLastActive,
   isEnoent,
   isUnsafeTarget,
   locationPin,
   parentStillMatches,
+  readStoreText,
   sameFileBytes,
   writeJsonAtomic,
 } from './snapshot-fs.ts'
@@ -66,6 +71,15 @@ export {
 
 /** Sub-directory of the harness home holding this plugin's snapshots. */
 const SNAPSHOT_DIR_NAME = 'rewind-snapshots'
+
+// Match DSH's configuration precedence and tilde expansion on both platforms.
+function resolveDshHome(configured?: string): string {
+  const override = process.env.DSH_HOME
+  const path = configured ?? (override?.trim() ? override : join(homedir(), '.dsh'))
+  if (path === '~') return homedir()
+  if (/^~[\\/]/u.test(path)) return resolve(join(homedir(), path.slice(2)))
+  return resolve(path)
+}
 
 /**
  * A regular file larger than this is NOT versioned. The cap keeps one oversized
@@ -134,6 +148,30 @@ interface RestorePlan {
   readonly noCheckpoint: boolean
 }
 
+// Metadata contains only the store and session format numbers.
+const MAX_META_BYTES = 4096
+
+// Inventory managed files before removing anything. A nonempty directory is
+// never recursively removed, including when another process adds a file mid-sweep.
+async function managedFiles(dir: string, matches: (name: string) => boolean): Promise<string[]> {
+  await checkStoreDirectory(dir)
+  const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
+    if (!isEnoent(error)) throw error
+    return []
+  })
+  return entries.map(entry => {
+    if (!entry.isFile() || (!matches(entry.name) && !isStoreTemp(entry.name, matches))) {
+      throw new Error('unrecognized file in snapshot store')
+    }
+    return join(dir, entry.name)
+  })
+}
+
+async function removeStoreFiles(dir: string, files: readonly string[]): Promise<void> {
+  for (const file of files) await rm(file, { force: true })
+  await rmdir(dir).catch(error => { if (!isEnoent(error)) throw error })
+}
+
 /** On-disk checkpoint store. Every write goes through `node:fs`. */
 export class SnapshotStore {
   /** Resolved store root (absolute). */
@@ -148,7 +186,7 @@ export class SnapshotStore {
   constructor(root?: string, opts?: SnapshotStoreOptions) {
     this.maxFileBytes = opts?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
     this.hooks = opts?.testHooks ?? {}
-    this.root = root ?? join(resolveDshHome(opts?.dshHome), SNAPSHOT_DIR_NAME)
+    this.root = root === undefined ? join(resolveDshHome(opts?.dshHome), SNAPSHOT_DIR_NAME) : resolve(root)
   }
 
   /** Absolute path of one session's store directory. */
@@ -214,6 +252,7 @@ export class SnapshotStore {
       // A failed creation leaves no current checkpoint: later first touches in
       // this turn must not migrate into the previous message's manifest.
       state.current = undefined
+      await this.checkDirectories(sessionId)
       const warnings: string[] = []
       const previous = state.order.at(-1)
       const files = previous === undefined ? {} : await this.scanFiles(sessionId, previous.files, warnings)
@@ -278,6 +317,7 @@ export class SnapshotStore {
       const current = state.current
       if (current === undefined) return { recorded: false, warnings: [] }
       if (Object.hasOwn(current.files, path)) return { recorded: false, warnings: [] }
+      await this.checkDirectories(sessionId)
       const warnings: string[] = []
       let live: Stats | undefined
       try {
@@ -301,7 +341,7 @@ export class SnapshotStore {
         if (this.isOverFileCap(live.size)) return { recorded: false, warnings }
         let written: { name: string; size: number }
         try {
-          written = await this.writeVersion(sessionId, path, 1)
+          written = await this.writeVersion(sessionId, path, parent, 1)
         } catch (error) {
           warnings.push(`first-touch copy failed for ${path}: ${messageOf(error)}`)
           return { recorded: false, warnings }
@@ -367,7 +407,7 @@ export class SnapshotStore {
         }
         if (action.action === 'delete') {
           try {
-            await unlink(action.path)
+            await unlink(join(action.parent, basename(action.path)))
             deleted.push(action.path)
           } catch (error) {
             if (!isEnoent(error)) failed.push({ path: action.path, message: messageOf(error) })
@@ -389,7 +429,8 @@ export class SnapshotStore {
   /** Read the store format marker, or `null` when absent/unreadable. */
   async readStoreVersion(sessionId: string): Promise<number | null> {
     try {
-      const raw = JSON.parse(await readFile(join(this.sessionDir(sessionId), META_FILE), 'utf8')) as unknown
+      await this.checkDirectories(sessionId)
+      const raw = JSON.parse(await readStoreText(join(this.sessionDir(sessionId), META_FILE), MAX_META_BYTES)) as unknown
       return parseMeta(raw)?.store ?? null
     } catch {
       return null
@@ -414,6 +455,7 @@ export class SnapshotStore {
 
     let names: string[]
     try {
+      await checkStoreDirectory(this.root)
       names = await readdir(this.root)
     } catch (error) {
       if (isEnoent(error)) return report()
@@ -423,6 +465,20 @@ export class SnapshotStore {
       const full = join(this.root, name)
       const st = await lstat(full).catch(() => undefined)
       if (st === undefined || !st.isDirectory()) continue
+      const entries = await readdir(full, { withFileTypes: true }).catch(() => [])
+      const owned = entries.every(entry =>
+        (entry.name === META_FILE && entry.isFile())
+        || ([CHECKPOINTS_DIR, VERSIONS_DIR].includes(entry.name) && entry.isDirectory()))
+      if (!owned || !entries.some(entry => entry.name === CHECKPOINTS_DIR)) continue
+      const meta = await readStoreText(join(full, META_FILE), MAX_META_BYTES)
+        .then(raw => parseMeta(JSON.parse(raw) as unknown)).catch(() => undefined)
+      if (meta?.store !== CURRENT_STORE_VERSION) continue
+      let members
+      try {
+        members = await this.listStoreFiles(full)
+      } catch {
+        continue
+      }
       scanned++
       if (keepActiveId !== undefined && safeSessionId(keepActiveId) === name) {
         skippedActive++
@@ -433,7 +489,10 @@ export class SnapshotStore {
       if (lastActiveMs < cutoffMs) {
         deleted++
         freedBytes += size
-        if (!dryRun) await rm(full, { recursive: true, force: true })
+        if (!dryRun) {
+          await this.removeManagedStorage(full, members)
+          await rmdir(full)
+        }
       } else {
         kept++
         remainingBytes += size
@@ -441,6 +500,13 @@ export class SnapshotStore {
     }
     if (!dryRun) await this.forgetMissingSessions()
     return report()
+  }
+
+  private async checkDirectories(sessionId: string): Promise<void> {
+    await checkStoreDirectory(this.root)
+    await checkStoreDirectory(this.sessionDir(sessionId))
+    await checkStoreDirectory(this.checkpointsDir(sessionId))
+    await checkStoreDirectory(this.versionsDir(sessionId))
   }
 
   /** Store directories for one session. */
@@ -458,14 +524,14 @@ export class SnapshotStore {
     const metaPath = join(dir, META_FILE)
     // A valid meta from an earlier run can outlive a removed checkpoints dir
     // (out-of-band cleanup); every checkpoint write needs its parent.
-    await mkdir(this.checkpointsDir(sessionId), { recursive: true })
+    await mkdir(this.checkpointsDir(sessionId), { recursive: true, mode: 0o700 })
     try {
-      await stat(metaPath)
+      const meta = await lstat(metaPath)
+      if (!meta.isFile() || meta.nlink !== 1) throw new Error('unsafe snapshot metadata')
       return
     } catch (error) {
       if (!isEnoent(error)) throw error
     }
-    await mkdir(dir, { recursive: true })
     await writeJsonAtomic(metaPath, metaToJson({ store: CURRENT_STORE_VERSION, sessionFormat: sessionVersion }))
   }
 
@@ -499,27 +565,20 @@ export class SnapshotStore {
       }
     }
     const parent = await locationPin(path)
+    if (parent === undefined || parent !== previous.parent) return previous
     if (live === undefined) {
       if (previous.blob === null) return previous
-      if (parent === undefined) {
-        warnings.push(`checkpoint skipped ${path}: no location pin`)
-        return previous
-      }
       return { v: previous.v + 1, blob: null, parent }
     }
     if (!live.isFile() || live.nlink > 1) return previous
     if (this.isOverFileCap(live.size)) return previous
-    if (parent === undefined) {
-      warnings.push(`checkpoint skipped ${path}: no location pin`)
-      return previous
-    }
-    const same = await this.contentUnchanged(sessionId, path, previous, live)
+    const same = await this.contentUnchanged(sessionId, join(parent, basename(path)), previous, live)
     if (same) {
       return { ...previous, mode: live.mode & 0o7777, parent }
     }
     let written: { name: string; size: number }
     try {
-      written = await this.writeVersion(sessionId, path, previous.v + 1)
+      written = await this.writeVersion(sessionId, path, parent, previous.v + 1)
     } catch (error) {
       warnings.push(`checkpoint copy failed for ${path}: ${messageOf(error)}`)
       return previous
@@ -533,7 +592,7 @@ export class SnapshotStore {
     }
   }
 
-  /** `(size, mtime)` fast path, then a streaming byte compare. */
+  /** Compare equal-sized versions by content, including files with old timestamps. */
   private async contentUnchanged(
     sessionId: string,
     path: string,
@@ -543,8 +602,8 @@ export class SnapshotStore {
     if (previous.blob === null || previous.size === undefined) return false
     const versionPath = join(this.versionsDir(sessionId), previous.blob)
     const version = await lstat(versionPath).catch(() => undefined)
-    if (version === undefined || !version.isFile() || version.size !== previous.size) return false
-    if (live.size === previous.size && live.mtimeMs < version.mtimeMs) return true
+    if (version === undefined || !version.isFile() || version.nlink !== 1 || version.size !== previous.size) return false
+    if (live.size !== previous.size) return false
     try {
       return await sameFileBytes(versionPath, path)
     } catch {
@@ -553,28 +612,17 @@ export class SnapshotStore {
   }
 
   /** Copy current bytes into a version file (temp + rename). */
-  private async writeVersion(sessionId: string, path: string, v: number): Promise<{ name: string; size: number }> {
+  private async writeVersion(sessionId: string, path: string, parent: string, v: number): Promise<{ name: string; size: number }> {
     const dir = this.versionsDir(sessionId)
-    await mkdir(dir, { recursive: true })
+    await mkdir(dir, { recursive: true, mode: 0o700 })
     const name = versionFileName(path, v)
-    const dest = join(dir, name)
-    const temp = `${dest}.tmp`
-    try {
-      // A crash leftover is inert; EXCL also refuses a symlink planted at the
-      // temp name instead of following it.
-      await rm(temp, { force: true }).catch(() => undefined)
-      await copyFile(path, temp, constants.COPYFILE_EXCL)
-      const copied = await stat(temp)
-      await rename(temp, dest)
-      return { name, size: copied.size }
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => undefined)
-      throw error
-    }
+    const size = await copyRegularAtomic(join(parent, basename(path)), join(dir, name), { maxBytes: this.maxFileBytes })
+    return { name, size }
   }
 
   /** Compute the restore plan while holding the session lock. */
   private async planLocked(state: SessionState, messageId: string): Promise<RestorePlan> {
+    await this.checkDirectories(state.sessionId)
     const target = state.order.find(checkpoint => checkpoint.messageId === messageId)
     if (target === undefined || state.order.length === 0) {
       return { actions: [], skipped: [], failed: [], noCheckpoint: true }
@@ -614,7 +662,7 @@ export class SnapshotStore {
       }
       const source = join(this.versionsDir(state.sessionId), row.blob)
       const version = await lstat(source).catch(() => undefined)
-      if (version === undefined || !version.isFile() || version.size !== row.size) {
+      if (version === undefined || !version.isFile() || version.nlink !== 1 || version.size !== row.size) {
         failed.push({ path, message: 'recorded version is missing or has the wrong size' })
         continue
       }
@@ -629,9 +677,6 @@ export class SnapshotStore {
       const live = await lstat(path).catch(() => undefined)
       if (live !== undefined && live.isFile() && this.isOverFileCap(live.size)) {
         skipped.push({ path, reason: 'oversized' })
-        continue
-      }
-      if (live !== undefined && live.isFile() && live.size === row.size && live.mtimeMs < version.mtimeMs) {
         continue
       }
       if (live !== undefined && live.isFile()) {
@@ -668,35 +713,23 @@ export class SnapshotStore {
 
   /** Atomically replace one target with a version file. */
   private async applyRestore(action: Extract<PlannedAction, { action: 'restore' }>): Promise<void> {
-    await mkdir(dirname(action.path), { recursive: true })
-    const temp = `${action.path}.rewind-tmp`
-    try {
-      // The target directory is workspace-writable; never follow a symlink an
-      // attacker planted at the temp name. EXCL refuses an existing entry.
-      await rm(temp, { force: true }).catch(() => undefined)
-      await copyFile(action.source, temp, constants.COPYFILE_EXCL)
-      const copied = await stat(temp)
-      if (copied.size !== action.size) throw new Error(`version ${basename(action.source)} changed size during restore`)
-      await this.hooks.beforeRestoreRename?.()
-      try {
-        await rename(temp, action.path)
-      } catch (error) {
-        // A read-only target can block replacement on some filesystems. The
-        // content is already complete in the temp file; widening the target
-        // for the rename never exposes a half-written file.
-        const current = await stat(action.path).catch(() => undefined)
-        if (current === undefined || (current.mode & 0o200) !== 0) throw error
-        await chmod(action.path, current.mode | 0o200).catch(() => undefined)
-        await rename(temp, action.path)
-      }
-      if (action.mode !== undefined) await chmod(action.path, action.mode).catch(() => undefined)
-    } finally {
-      await rm(temp, { force: true }).catch(() => undefined)
-    }
+    const target = join(action.parent, basename(action.path))
+    await mkdir(action.parent, { recursive: true })
+    await copyRegularAtomic(action.source, target, {
+      expectedSize: action.size,
+      mode: action.mode,
+      beforeRename: async () => {
+        await this.hooks.beforeRestoreRename?.()
+        if (!(await parentStillMatches(action.path, action.parent)) || await isUnsafeTarget(target)) {
+          throw new Error('restore target changed')
+        }
+      },
+    })
   }
 
   /** Load one session's retained manifests and GC. */
   private async loadLocked(state: SessionState, session: StoreSession, warnings: string[]): Promise<void> {
+    await this.checkDirectories(session.id)
     const dir = this.sessionDir(session.id)
     let names: string[]
     try {
@@ -712,7 +745,7 @@ export class SnapshotStore {
     const metaPath = join(dir, META_FILE)
     let raw: string
     try {
-      raw = await readFile(metaPath, 'utf8')
+      raw = await readStoreText(metaPath, MAX_META_BYTES)
     } catch (error) {
       if (!isEnoent(error)) throw error
       if (names.includes(CHECKPOINTS_DIR) || names.includes(VERSIONS_DIR)) {
@@ -721,18 +754,20 @@ export class SnapshotStore {
       }
       return
     }
-    let parsed: unknown
+    let meta: ReturnType<typeof parseMeta>
     try {
-      parsed = JSON.parse(raw)
+      meta = parseMeta(JSON.parse(raw) as unknown)
     } catch {
-      warnings.push(`checkpoint metadata corrupt for ${session.id}; discarded new storage`)
-      await this.discardNewStorage(session.id)
-      return
+      // An interrupted or unrelated metadata file may contain invalid JSON.
     }
-    const meta = parseMeta(parsed)
     if (meta === undefined) {
+      const members = await this.listStoreFiles(dir)
+      if (!members.checkpoints.some(file => isCheckpointFileName(basename(file)))
+        && !members.versions.some(file => isVersionFileName(basename(file)))) {
+        throw new Error('unrecognized snapshot metadata')
+      }
       warnings.push(`checkpoint metadata corrupt for ${session.id}; discarded new storage`)
-      await this.discardNewStorage(session.id)
+      await this.removeManagedStorage(dir, members)
       return
     }
     if (meta.store > CURRENT_STORE_VERSION) {
@@ -759,17 +794,17 @@ export class SnapshotStore {
       checkpointNames = []
     }
     for (const name of checkpointNames) {
-      if (!name.endsWith('.json')) continue
+      if (!isCheckpointFileName(name)) continue
       const file = join(this.checkpointsDir(session.id), name)
       const info = await lstat(file).catch(() => undefined)
-      if (info === undefined || !info.isFile()) {
+      if (info === undefined || !info.isFile() || info.nlink !== 1) {
         warnings.push(`corrupt checkpoint ${name} discarded for ${session.id}`)
-        await rm(file, { recursive: true, force: true }).catch(() => undefined)
+        await rm(file, { force: true }).catch(() => undefined)
         continue
       }
       let raw: string
       try {
-        raw = await readFile(file, 'utf8')
+        raw = await readStoreText(file)
       } catch (error) {
         if (isEnoent(error)) continue
         throw error
@@ -819,12 +854,22 @@ export class SnapshotStore {
       || name.startsWith('restore-journal-'))
   }
 
-  /** Delete only the new storage; legacy members are left untouched. */
+  private async listStoreFiles(dir: string): Promise<{ checkpoints: string[]; versions: string[] }> {
+    const checkpoints = await managedFiles(join(dir, CHECKPOINTS_DIR), isCheckpointFileName)
+    const versions = await managedFiles(join(dir, VERSIONS_DIR), isVersionFileName)
+    return { checkpoints, versions }
+  }
+
+  private async removeManagedStorage(dir: string, files: { checkpoints: string[]; versions: string[] }): Promise<void> {
+    await removeStoreFiles(join(dir, CHECKPOINTS_DIR), files.checkpoints)
+    await removeStoreFiles(join(dir, VERSIONS_DIR), files.versions)
+    await rm(join(dir, META_FILE), { force: true })
+  }
+
+  /** Discard known current-layout files after checking both directories. */
   private async discardNewStorage(sessionId: string): Promise<void> {
     const dir = this.sessionDir(sessionId)
-    for (const name of [META_FILE, CHECKPOINTS_DIR, VERSIONS_DIR]) {
-      await rm(join(dir, name), { recursive: true, force: true }).catch(() => undefined)
-    }
+    await this.removeManagedStorage(dir, await this.listStoreFiles(dir))
   }
 
   /** Keep the newest {@link RETAINED_CHECKPOINTS} manifests in memory. */
@@ -848,18 +893,22 @@ export class SnapshotStore {
     }
     const checkpointNames = await readdir(this.checkpointsDir(sessionId)).catch(() => [] as string[])
     for (const name of checkpointNames) {
-      if (!name.endsWith('.json') && !name.endsWith('.tmp')) continue
+      if (!isCheckpointFileName(name) && !isStoreTemp(name, isCheckpointFileName)) continue
       const file = join(this.checkpointsDir(sessionId), name)
       if (!name.endsWith('.tmp') && retainedFiles.has(file)) continue
       await rm(file, { force: true }).catch(error => warnings.push(`failed to remove ${file}: ${messageOf(error)}`))
     }
     const versionNames = await readdir(this.versionsDir(sessionId)).catch(() => [] as string[])
     for (const name of versionNames) {
-      if (!name.endsWith('.tmp') && keep.has(name)) continue
+      if (!isStoreTemp(name, isVersionFileName) && (!isVersionFileName(name) || keep.has(name))) continue
       const file = join(this.versionsDir(sessionId), name)
       await rm(file, { force: true }).catch(error => warnings.push(`failed to remove ${file}: ${messageOf(error)}`))
     }
-    await rm(join(this.sessionDir(sessionId), `${META_FILE}.tmp`), { force: true }).catch(() => undefined)
+    for (const name of await readdir(this.sessionDir(sessionId))) {
+      if (isStoreTemp(name, base => base === META_FILE)) {
+        await rm(join(this.sessionDir(sessionId), name), { force: true }).catch(() => undefined)
+      }
+    }
     return warnings
   }
 

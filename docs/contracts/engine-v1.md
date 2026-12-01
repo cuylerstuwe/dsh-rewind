@@ -90,7 +90,7 @@ POST /api/dsh-rewind/v1/preview
 | --- | --- |
 | `no-checkpoint` | The target has no recorded checkpoint. |
 | `checkpointing-disabled` | The target has no checkpoint and file checkpointing was off. |
-| `store-unsupported` | The checkpoint store uses a newer format than this plugin understands. |
+| `store-unsupported` | The checkpoint store is inaccessible, unrecognized or uses a newer format. |
 
 An existing checkpoint stays usable even when checkpointing is off; the native
 client keeps its "snapshots off, the restore may be incomplete" note from its

@@ -1,7 +1,7 @@
 /**
  * dsh-rewind client build identity.
  *
- * Two constants are injected by `scripts/build.mjs` at esbuild time (see the
+ * Two constants are injected by `scripts/build.mjs` when building the client (see the
  * `define` block there) and are NOT present in the source. They answer the
  * "am I even running the fixed bundle?" question — the most common, cheapest
  * root cause to rule in/out when a report lands:
@@ -14,7 +14,7 @@
  * @module dsh-rewind/client/build-info
  */
 
-// Build-time globals, replaced by esbuild's `define` (see `scripts/build.mjs`);
+// Build-time globals, replaced by the bundler's `define` (see `scripts/build.mjs`);
 // the declarations exist so the client typecheck passes (the names are
 // undefined in the TS source). Reads are `typeof`-guarded so importing this
 // module directly under the test runner (which has no `define`) resolves to a

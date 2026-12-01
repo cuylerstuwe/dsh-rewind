@@ -12,6 +12,8 @@
  * This script only COMPRESSES. It does not inspect or edit any record — edit the
  * decoded plaintext with your own tool, then re-compress it here.
  *
+ * Output paths must be new files. On POSIX they are created owner-only.
+ *
  * Usage:
  *   node scripts/session-encode.mjs <plaintext.jsonl> -o <out.jsonl.zstd>
  */
@@ -39,4 +41,4 @@ const body = text.slice(nl + 1)
 
 const headerFrame = await frame(header + '\n')
 const bodyFrame = await frame(body.endsWith('\n') ? body : body + '\n')
-await writeFile(output, Buffer.concat([headerFrame, bodyFrame]))
+await writeFile(output, Buffer.concat([headerFrame, bodyFrame]), { flag: 'wx', mode: 0o600 })

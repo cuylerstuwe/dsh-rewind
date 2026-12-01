@@ -9,12 +9,7 @@ bug.
 
 ## State root
 
-The store root defaults to `<dsh home>/rewind-snapshots/` — the dsh data
-directory (`~/.dsh/rewind-snapshots/` when `$DSH_HOME` is unset, resolved via
-`resolveDshHome`) — and is overridden by the `snapshotDir` plugin config. The
-plugin reads no environment variable of its own. It is a sibling of the
-workspace, never a subtree of it. Deleting the root only removes file
-checkpoints and their versions; the store rebuilds from scratch.
+The default snapshot root is `<dsh home>/rewind-snapshots/`. The plugin uses the configured `dshHome`, then a nonblank `DSH_HOME`, then `~/.dsh`. An explicit `snapshotDir` selects the entire root. Use a directory dedicated to this store. New directories request mode `0700` and new files request `0600` on POSIX. Windows uses inherited ACLs.
 
 ```
 <root>/
@@ -32,11 +27,9 @@ checkpoints and their versions; the store rebuilds from scratch.
 Old snapshot members may exist in the same session directory; this build never
 reads them (see [Old data](#old-data)).
 
-- `sessionId` is sanitized to `[a-zA-Z0-9._-]`; the bare values `.` and `..`
-  are replaced (`safeSessionId`) so a hostile id cannot traverse out of the
-  root.
+- Normal DSH session IDs (lowercase UUIDs) retain their directory names. Portable lowercase IDs up to 180 characters also retain their names. Other IDs, including case variants, trailing dots and Windows device names, map to `~` followed by the full SHA-256 digest. Previous ambiguous directories are left in place for manual review.
 - A checkpoint file is named from its message id:
-  `safeFileId(messageId)` plus an 8-hex digest of the unsanitized id. The digest
+  `safeFileId(messageId)` plus an 8-hex digest of the unsanitized id. The stem is capped at 180 characters and device basenames are prefixed with an underscore. The digest
   keeps two ids that sanitize to the same name (e.g. `a:b` / `a_b`) from
   colliding. Readers do not infer a message id from a file name.
 - Version file names are restricted to `[0-9a-f]{16}@v[1-9][0-9]*`; every store
@@ -66,13 +59,13 @@ Load decision:
 | no session directory | empty store; nothing to do |
 | no `meta.json`, but `checkpoints/` or `versions/` exists | discard the new storage and warn |
 | unreadable `meta.json` (an IO/permission error, not absence) | load fails closed; nothing is discarded |
-| corrupt or structurally invalid `meta.json` | warn; discard the new storage members (`meta.json` and any `checkpoints/` / `versions/`) |
+| corrupt or structurally invalid `meta.json` | recover only when recognizable checkpoint or version files establish ownership. Otherwise preserve the directory and mark file rewind unavailable |
 | `store > 3` | mark the session unavailable (fail-closed); new storage is kept untouched |
 | `store !== 3`, or `sessionFormat` mismatch | discard the new storage and warn; old members are untouched |
 | valid and matching | load `checkpoints/`, prune orphans, retain 100, GC |
 
 "Discard the new storage" removes exactly `meta.json`, `checkpoints/` and
-`versions/`; it never touches old snapshot members.
+`versions/`; it never touches old snapshot members. If either storage directory contains unrecognized entries, cleanup stops before deleting any files.
 
 ## Checkpoint file
 
@@ -126,8 +119,7 @@ Semantics:
   realpath plus the missing segments). This build writes it on every row. A row
   without a pin is structurally readable but not actionable: restore planning
   skips it with reason `parent`, and never follows it.
-- `mode` never decides an action; a permission-only difference is a no-op. It is
-  applied, best-effort, only when content is restored.
+- `mode` never decides an action; a permission-only difference is a no-op. The ordinary permission bits are applied to the completed temporary file during a content restore.
 
 Restore semantics — the target row, the v1 fallback for a path first tracked
 later, the traversal set, and the skip reasons — are specified in the
@@ -146,10 +138,10 @@ Fields are validated as follows:
 - `store` must equal `3`; `messageId` is a non-empty string; `time` is a finite,
   non-negative number; `files` is a plain object whose keys are absolute paths.
 - `v` is a positive safe integer.
-- `blob` is `null` or a string matching the version-name pattern. `size` must be
+- `blob` is `null` or the exact version name for this path and `v`. `size` must be
   absent when `blob` is `null`, and a non-negative safe integer otherwise.
 - `mode`, when present, is an integer in `0..0o7777`.
-- `parent`, when present, is a non-empty string.
+- `parent`, when present, is an absolute path.
 
 Unknown JSON fields are ignored. A version file that is missing, not a regular
 file, or whose `stat().size` differs from `size` is a per-file failure at
@@ -166,7 +158,7 @@ A version file holds the raw bytes of one path at one version:
   the row;
 - a version may be referenced by any number of checkpoints. The store writes it
   once and the manifests only hold the name;
-- writing is a raw copy to `<name>.tmp` in `versions/`, followed by `rename`;
+- writing streams raw bytes to a fresh owner-only temporary file in `versions/`, followed by `rename`;
 - the copy's size is recorded as `FileState.size`. A reader refuses a version
   whose size no longer matches.
 
@@ -176,21 +168,9 @@ version is written only when the content differs.
 
 ## Write guarantees
 
-- **Atomic JSON.** Every checkpoint and `meta.json` write goes to a sibling
-  `<target>.tmp` and is renamed over the target. A crash between the steps
-  leaves only an inert temp — never a readable half-written target — and readers
-  never select a `.tmp` file. A leftover temp is overwritten by the next write
-  and collected by GC.
-- **Atomic versions.** A version is copied to a temp file and renamed; a crash
-  leaves an unreferenced temp or version, never a manifest pointing at bytes
-  that were never written. A version is complete before a manifest references
-  it.
-- **Atomic restore.** A restore copies the version to `<target>.rewind-tmp` in
-  the target's own directory, verifies the copied size, then renames over the
-  target; the recorded `mode` is reapplied best-effort afterwards. The target is
-  therefore either its old self or the complete new content, never half-written.
-  A delete is an `unlink` after the location and target checks. Per-file
-  failures are collected and the pass continues.
+- **Atomic JSON.** Every checkpoint and metadata write exclusively creates a sibling named `.dsh-rewind-<random UUID>.tmp`, completes the write and renames it over the target. Readers ignore temporary files. Store GC reclaims leftovers.
+- **Atomic versions.** A manifest references a version only after the complete version has been renamed into place. A read checks the opened file's identity, link count and size. File copying uses bounded chunks.
+- **Atomic restore.** The store opens a fresh temporary file in the recorded directory, verifies the byte count, rechecks the destination, applies ordinary permission bits and renames the completed file. It reports failures per file. A crash may leave a temporary file beside a workspace target.
 - **No fsync.** A power loss may lose the last rename. The next message boundary
   rebuilds the checkpoint and an unreferenced version becomes GC garbage; a
   target file is still never left half-written.
@@ -206,7 +186,7 @@ After each new checkpoint, and on load:
    manifest;
 3. delete every version not in `keep`;
 4. delete checkpoint files not in the retained set, and leftover `*.tmp` files
-   in `checkpoints/`, `versions/` and `meta.json.tmp`.
+   in `checkpoints/` and `versions/`, and the plugin’s metadata temps in the session directory.
 
 This is pure reference counting: a version shared by several checkpoints lives
 until the last retained manifest that references it is gone. There is no
@@ -218,18 +198,11 @@ Load drops malformed and orphan checkpoints, retains the newest 100, runs one
 GC, sets the tracked set from the newest manifest, and leaves the current
 checkpoint undefined until the next admitted step creates a new one.
 
-The stale-session sweep (`pruneStale`) is a separate whole-directory operation
-that does not read references, versions or the store marker; see
-[snapshot auto-cleanup](snapshot-auto-cleanup.md).
+The opt-in stale-session sweep reads the metadata and checks the directory layout before collecting a current-format session. See [snapshot auto-cleanup](snapshot-auto-cleanup.md).
 
 ## Old data
 
-This build reads only `meta.json`, `checkpoints/` and `versions/`. Old snapshot
-members — numeric anchor directories, `store`, `format` and the like — are never
-parsed, modified or deleted. They may coexist with the new storage in the same
-session directory and still count toward its size and activity; only
-[the stale-session sweep](snapshot-auto-cleanup.md) removes them. A one-time
-`legacy snapshot data ignored` warning is logged on load.
+Legacy numeric anchors, `store`, `format` and other retired store members may coexist with current snapshots. The sweep skips directories containing those members. They can be reviewed and removed manually by the owner.
 
 ## Versioning policy
 

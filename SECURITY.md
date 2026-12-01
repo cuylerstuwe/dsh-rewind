@@ -2,18 +2,12 @@
 
 ## Supported versions
 
-Only the latest stable release receives security fixes.
-
-| Version | Supported |
-| --- | --- |
-| Latest stable `0.x` release | Yes |
-| Earlier stable releases | No — upgrade to the latest release |
-| `alpha` / `rc` pre-releases | No — published for testing only |
+Security fixes for this fork are applied on `main`. Identify the commit when reporting an issue.
 
 ## Reporting a vulnerability
 
-Report privately through GitHub's private vulnerability reporting:
-**[Report a vulnerability](https://github.com/SiriLee/dsh-rewind/security/advisories/new)**
+Use the fork's private vulnerability reporting channel when available.
+**[Report a vulnerability](https://github.com/cuylerstuwe/dsh-rewind/security/advisories/new)**
 — or open **Security** → **Report a vulnerability** from the repository. It
 creates a private advisory that only you and the maintainer can see.
 
@@ -58,15 +52,14 @@ If the problem is in DSH itself or in another plugin, report it to that project.
   not record;
 - a crash, a corrupt checkpoint, or a missing/wrong-sized recorded version that
   loses a live file or lets unrecorded state be written back;
-- parsing, modifying, or deleting old-format snapshot data instead of leaving it
-  to the stale-session sweep;
+- modifying or deleting unrelated data during snapshot cleanup;
 - a hostile session-log entry or tool argument escaping the containment that
   document describes.
 
 **Out of scope**:
 
 - attackers who already have the same OS account, the host process, or the
-  workspace: the host user is trusted, and store files use the process umask;
+  workspace: the host user and the configured storage parent are trusted;
 - vulnerabilities in DSH or other plugins — report them upstream;
 - actions the model is allowed to take under DSH's permission model (for
   example, editing a `.env` file), unless they escape that model;
@@ -76,7 +69,7 @@ If the problem is in DSH itself or in another plugin, report it to that project.
 
 The guarantees, the containment rules, and the explicit non-goals are
 documented at
-**https://github.com/SiriLee/dsh-rewind/blob/main/docs/security-model.md**.
+[the security model](docs/security-model.md).
 
 Reporters are welcome to test those claims: a mismatch between that document and
 the code is itself worth reporting.

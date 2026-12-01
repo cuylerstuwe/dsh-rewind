@@ -54,29 +54,11 @@ interface FieldSpec {
   readonly parse: (text: string) => FieldWrite | undefined
 }
 
-/**
- * The `autoCleanupEnabled` field: a two-state control, so every edit is a set
- * and never a clear (the schema default already means "off").
- * @returns the field's conversion spec.
- */
-function autoCleanupEnabledField(): FieldSpec {
+function booleanField(field: 'autoCleanupEnabled' | 'fileCheckpointingEnabled'): FieldSpec {
   return {
-    field: 'autoCleanupEnabled',
+    field,
     format: value => String(value === true),
     parse: text => ({ kind: 'set', value: text === 'true' }),
-  }
-}
-
-/**
- * The `fileCheckpointingEnabled` field: default on, so turning it back on
- * clears the stored value and re-inherits the schema default.
- * @returns the field's conversion spec.
- */
-function fileCheckpointingEnabledField(): FieldSpec {
-  return {
-    field: 'fileCheckpointingEnabled',
-    format: value => String(value !== false),
-    parse: text => text === 'true' ? { kind: 'clear' } : { kind: 'set', value: false },
   }
 }
 
@@ -173,8 +155,8 @@ export function formLabels(t: (key: SettingsLabelKey) => string): SettingsFormLa
  */
 export function settingsForm(scope: SettingsFormScope<SettingsPolicy>) {
   const form = new SettingsFormModel<SettingsPolicy>(scope, [
-    fileCheckpointingEnabledField(),
-    autoCleanupEnabledField(),
+    booleanField('fileCheckpointingEnabled'),
+    booleanField('autoCleanupEnabled'),
     settingsNumberField('autoCleanupMaxAgeDays'),
   ])
   return {

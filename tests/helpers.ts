@@ -54,8 +54,8 @@ export function rewindMarker(): UserMessage {
 
 /**
  * One resolved plugin config for a test mount, shaped like the host's own:
- * the store options plus the live policy references. Defaults mirror the
- * `Config` schema (`tests/snapshot-cleanup.test.ts` pins the cleanup parity).
+ * the store options plus live policy references. These store fixtures opt into
+ * file checkpointing unless the test supplies its own policy.
  * @param overrides - store options and policy values to override.
  * @returns the config object `apply` consumes.
  */
